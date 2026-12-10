@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.2 — 2026-12-10
+
+### Added
+
+- **Pure log-safety helpers**, moved in from the host so other installs share them and the host
+  keeps one definition:
+  - `cogno_observability.exc_log` — `error_class`, `error_mark`, `http_status`, `walk`,
+    `inner_exceptions` and `mask_bot_token`. They decide what an exception may put in a LOG LINE
+    (its class, and its closed mark when the mark is a member of the stage's table), open an
+    `ExceptionGroup` down to its leaves, read an `httpx` response's status, and mask a Telegram
+    bot token's path segment (`/bot[token]`) out of a URL or a verbatim platform error. Never a
+    byte of a message. Every helper is total — it never raises, because a log field must not be
+    the reason a request dies. `error_mark` reads the anima's closed table through an OPTIONAL
+    import (`cogno_anima.repairs`); with no anima present it knows no mark and returns `"-"`.
+  - `cogno_observability.redact_dsn` — a database DSN with its password removed and the authority
+    kept, parsed (not pattern-matched) so a password containing `@` or `:` cannot leak its tail.
+    Both DSN spellings are handled (URL and libpq keyword/value).
+
 ## 0.1.1 — 2026-11-06 — release to PyPI of the changes below
 
 Publishes every «Unreleased» entry below, merged since 0.1.0. No change of its own.
