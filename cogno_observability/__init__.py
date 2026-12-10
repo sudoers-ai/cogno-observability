@@ -15,15 +15,28 @@ and exposes two seams; this package fills them:
     app = create_pg_app(dsn, auth=admin, metrics_sink=PrometheusMetricsSink(), instrument=attach)
 
 Grafana dashboards + Prometheus alert/recording rules live under ``ops/``.
+
+It also carries the pure helpers that decide WHAT an exception or a connection string may put in
+a log line — never a byte of a message a model wrote or a database password:
+
+* :mod:`cogno_observability.exc_log` — ``error_class``/``error_mark``/``http_status``/``walk``/
+  ``inner_exceptions``/``mask_bot_token``: an exception's class, its closed mark, its HTTP status,
+  and a Telegram bot token masked out of a URL.
+* :func:`cogno_observability.redact_dsn` — a DSN with its password removed, the authority kept.
 """
 
+from cogno_observability.exc_log import (error_class, error_mark, http_status, inner_exceptions,
+                                         mask_bot_token, walk)
 from cogno_observability.instrument import attach
 from cogno_observability.metrics import Metrics
+from cogno_observability.redact import redact_dsn
 from cogno_observability.sink import PrometheusMetricsSink, TurnEventLike
 from cogno_observability.tracing import (ALLOWED_ATTRIBUTE_KEYS, SEMCONV_REF, SPAN_ATTRIBUTES,
                                          OTelTraceSink, PlannedSpan, plan_spans)
 
 __all__ = ["PrometheusMetricsSink", "attach", "Metrics", "TurnEventLike",
            "OTelTraceSink", "plan_spans", "PlannedSpan", "SPAN_ATTRIBUTES",
-           "ALLOWED_ATTRIBUTE_KEYS", "SEMCONV_REF"]
-__version__ = "0.1.1"
+           "ALLOWED_ATTRIBUTE_KEYS", "SEMCONV_REF",
+           "error_class", "error_mark", "http_status", "inner_exceptions",
+           "mask_bot_token", "walk", "redact_dsn"]
+__version__ = "0.1.2"
