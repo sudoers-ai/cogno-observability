@@ -45,6 +45,8 @@ A client the host builds on another library logs under another name: call
 * An id is written as it was given, in the row and to the store. It is not a secret, and it is not masked
   even when it looks like a token: two companies must not become one.
 * An alert about a company goes to the operator that company named, and to nobody when it named none.
+* **Nobody to tell is said** (`ops_alert_no_operator`), and so is an alert raised with nothing wired behind it
+  (`ops_alert_unheard`). Each is one line with the kind.
 * An alert about the deployment goes to the platform's operator. `broadcast_deployment_alerts=True` sends
   it to every tenant's operator: each customer then learns of a state of the machine.
 * A company's name is shown only to that company. An alert about a company whose name is unknown says "this

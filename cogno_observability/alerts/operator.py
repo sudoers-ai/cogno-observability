@@ -12,7 +12,8 @@ goes to the platform's operator. One about nobody (an empty id) is refused and s
 tenant instead: each customer then learns of a state of the machine, which is right only where every
 tenant belongs to one house.
 
-**Nothing here raises, and nothing here raises an alert.** A send that fails is an outcome."""
+**Nothing here raises, and nothing here raises an alert.** A send that fails is an outcome, and an alert
+nobody was named for is a line (``ops_alert_no_operator``): silence would look like a delivery."""
 
 from __future__ import annotations
 
@@ -98,6 +99,12 @@ def _about_nobody(texts: AlertTexts, alert: Alert) -> bool:
     return True
 
 
+def _nobody_named(texts: AlertTexts, alert: Alert) -> None:
+    """Say that this alert has a company, or is the deployment's, and that nobody is named for it."""
+    log.warning("event=ops_alert_no_operator kind=%s about=%s", texts.kind_of(alert),
+                "deployment" if texts.of_the_deployment(alert) else "company")
+
+
 class TenantOperatorDelivery:
     """Send an alert to the operator(s) named for it, through ``send(tenant, operator, text)``.
 
@@ -125,8 +132,11 @@ class TenantOperatorDelivery:
         try:
             if _about_nobody(self._texts, alert):
                 return False
+            recipients = await self._recipients(alert)
+            if recipients is not None and not recipients:
+                _nobody_named(self._texts, alert)
             outcomes = await asyncio.gather(*(self._one(alert, tenant, operator)
-                                              for tenant, operator in await self._recipients(alert)))
+                                              for tenant, operator in recipients or ()))
             return DELIVERED in outcomes
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s",
@@ -139,9 +149,9 @@ class TenantOperatorDelivery:
             raise error if isinstance(error, Exception) else RuntimeError(error_class(error))
         return answer
 
-    async def _recipients(self, alert: Alert) -> "List[Tuple[str, str]]":
-        """A store that cannot be read yields nobody, and is said: guessing a recipient is the one thing
-        worse than paging no one."""
+    async def _recipients(self, alert: Alert) -> "Optional[List[Tuple[str, str]]]":
+        """An empty list is nobody named. A store that cannot be read is ``None``, and is said: guessing a
+        recipient is the one thing worse than paging no one."""
         tenant = alert.tenant_id.strip()
         try:
             if self._texts.of_the_deployment(alert):
@@ -154,7 +164,7 @@ class TenantOperatorDelivery:
             log.warning("event=ops_alert_operator_unresolved kind=%s tenant=%s error=%s",
                         self._texts.kind_of(alert),
                         shown(self._digest, tenant or self._directory.deployment_id), error_class(exc))
-            return []
+            return None
 
     async def _one(self, alert: Alert, tenant: str, operator: str) -> str:
         found, _ = await attempt(lambda: self._directory.reader(tenant, alert), self._within_s)
@@ -240,6 +250,8 @@ class ConditionDelivery:
                 log.warning("event=ops_condition_fallback kind=%s — the platform named no operator",
                             kind)
                 return await self._fallback.deliver(alert) is True
+            if outcome == self._no_operator:
+                _nobody_named(self._texts, alert)
             return outcome == self._delivered
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s",

@@ -342,6 +342,9 @@ class Alerts:
                 return False
             self._last = {k: at for k, at in self._last.items() if not self._due(k)}
             self._last[key] = self._now()
+            if not self._sinks and self._delivery is None and self._operator is None:
+                log.warning("event=ops_alert_unheard kind=%s — no sink and no delivery is wired: this "
+                            "line is all there is of it", name)
             await asyncio.gather(*(self._record(sink, alert) for sink in self._sinks))
             await asyncio.gather(self._page(alert), self._tell_operator(alert))
             return True

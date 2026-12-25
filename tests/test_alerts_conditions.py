@@ -220,7 +220,19 @@ async def test_the_pager_leaves_only_when_the_switch_says_true_itself(armed, cap
 
 
 async def test_without_a_pager_nothing_is_said(caplog):
-    assert await alerts(armed=lambda: True).raise_alert("kiln_cold", tenant_id="t1") is True
+    assert await alerts(armed=lambda: True, sinks=(Door(),)).raise_alert("kiln_cold", tenant_id="t1") is True
+    assert caplog.records == []
+
+
+async def test_an_alert_with_nowhere_to_go_is_said(caplog):
+    assert await alerts().raise_alert("kiln_cold", tenant_id="t1", detail="gas") is True
+    assert [r.getMessage() for r in caplog.records] == [
+        "event=ops_alert_unheard kind=kiln_cold — no sink and no delivery is wired: this line is all there "
+        "is of it"]
+    caplog.clear()
+    for one in ({"sinks": (Door(),)}, {"delivery": Door(), "armed": lambda: True},
+                {"operator_delivery": Door()}):
+        await alerts(**one).raise_alert("kiln_cold", tenant_id="t1")
     assert caplog.records == []
 
 

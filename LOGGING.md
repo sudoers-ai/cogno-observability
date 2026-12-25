@@ -82,6 +82,7 @@ token, a chat or an address.
 |---|---|---|
 | `cogno_observability.alerts.conditions` (or the logger the host passes) | `ops_alert`: the kind, the evidence and the remedy | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_undeclared`: no table declares the kind; it was raised all the same | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_unheard`: raised with no sink and no delivery wired | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_refused`: the alert named no company and not the deployment; nothing was written or sent | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink raised or did not answer in its time, the emission point raised, or the caller's alerter did | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_delivery_disabled` / `ops_alert_switch_unreadable`: a pager is wired and its switch is off, or raised and was read as off | WARNING |
@@ -93,6 +94,7 @@ token, a chat or an address.
 | `cogno_observability.alerts.telegram` | `ops_alert_delivery_failed` / `ops_notice_failed`: the class and the status | WARNING |
 | `cogno_observability.alerts.telegram` | `ops_alert_transport_half_configured`: which of the two settings is missing | WARNING |
 | `cogno_observability.alerts.operator` | `ops_alert_delivered`: one per operator, with the outcome | INFO when delivered, WARNING otherwise |
+| `cogno_observability.alerts.operator` | `ops_alert_no_operator`: nobody is named for the company, or for the deployment, and no one was told | WARNING |
 | `cogno_observability.alerts.operator` | `ops_alert_refused`: a delivery was handed an alert about nobody, and told no one | WARNING |
 | `cogno_observability.alerts.operator` | `ops_alert_operator_delivery_failed` / `ops_alert_operator_unresolved` / `ops_alert_delivered_audit_failed`: the delivery, the store or the audit row failed | WARNING |
 | `cogno_observability.alerts.operator` | `ops_condition_fallback` / `ops_condition_operator_unread`: the platform has no operator, or it could not be read | WARNING |

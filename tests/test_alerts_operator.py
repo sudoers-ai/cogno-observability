@@ -34,11 +34,30 @@ async def test_a_company_is_told_about_itself_in_its_language_and_by_its_name():
     assert send.given == [("t1", "ana-1", "Poterie · Clay & Co\nLe four est froid.\n→ Rallumez-le.")]
 
 
-async def test_nobody_named_is_nobody_told():
+async def test_nobody_named_is_nobody_told_and_is_said(caplog):
     for who in ("t2", "unknown"):
         send = Door()
-        assert await by_operator(send).deliver(Alert("kiln_cold", tenant_id=who)) is False
+        assert await by_operator(send, digest=str).deliver(Alert("kiln_cold", tenant_id=who)) is False
         assert send.given == []
+    assert said(caplog) == [("WARNING", "event=ops_alert_no_operator kind=kiln_cold about=company")] * 2
+
+
+async def test_a_deployment_nobody_answers_for_is_said(caplog):
+    nobody = Tenants(t2=tenant("", "en", "Two"))
+    for more in ({"platform_tenant": None}, {"platform_tenant": lambda: "t2"},
+                 {"broadcast_deployment_alerts": True}):
+        send = Door()
+        assert await by_operator(send, nobody, **more).deliver(Alert("van_lost", tenant_id=BOX)) is False
+        assert send.given == []
+    assert said(caplog) == [("WARNING", "event=ops_alert_no_operator kind=van_lost about=deployment")] * 3
+
+
+async def test_a_notice_with_nobody_to_take_it_is_said(caplog):
+    one = OneDelivery("no_operator", "no_operator", "undelivered", "delivered")
+    for about in ("t1", BOX, "t1", "t1"):
+        await through(one).deliver(Alert("van_lost", tenant_id=about))
+    assert said(caplog) == [("WARNING", "event=ops_alert_no_operator kind=van_lost about=company"),
+                            ("WARNING", "event=ops_alert_no_operator kind=van_lost about=deployment")]
 
 
 @pytest.mark.parametrize("about", [BOX, f" {BOX}\n"], ids=["deployment", "padded"])
@@ -228,7 +247,10 @@ async def test_the_fallback_is_for_a_deployment_nobody_answers_for(caplog):
         assert await one.deliver(Alert("van_lost", tenant_id=BOX)) is False
         assert len(fallback.given) == 1
     assert await through(OneDelivery("no_operator")).deliver(Alert("van_lost", tenant_id=BOX)) is False
-    assert said(caplog) == [("WARNING", "event=ops_condition_fallback kind=van_lost")] * 3
+    assert said(caplog) == [
+        ("WARNING", "event=ops_condition_fallback kind=van_lost"),
+        ("WARNING", "event=ops_alert_no_operator kind=van_lost about=company")] * 3 + [
+        ("WARNING", "event=ops_alert_no_operator kind=van_lost about=deployment")]
 
 
 async def test_a_delivery_that_raises_is_a_line(caplog):
