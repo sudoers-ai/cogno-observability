@@ -256,8 +256,9 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
   not covered, and neither is written at INFO: at DEBUG the `websockets` package writes the headers of
   each handshake on `uvicorn.error`, and at uvicorn's own TRACE level `uvicorn.asgi` writes the request's
   whole scope as an object. uvicorn sets the level of both when it starts, so the switch is its own: do not
-  run a process that serves real people with `log_level` at `debug` or `trace`. Another server, or a proxy in front of this one, writes its own log: pass its
-  logger's name as `loggers`, or configure it where it runs.
+  run a process that serves real people with `log_level` at `debug` or `trace`. Another server, or a
+  proxy in front of this one, writes its own log: pass its logger's name as `loggers`, or configure it
+  where it runs.
 - **Put the longer row first** (`/hook/ops/{key}` before `/hook/{key}`): the shorter one would mask
   the literal `ops` and leave the key after it.
 - **`digest` is not encryption.** A phone number has few possible values, and whoever can list them
