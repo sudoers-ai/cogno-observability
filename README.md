@@ -102,6 +102,10 @@ its database, how it hashes an id) is a parameter.
 |---|---|
 | `turn_graph` | a recorded turn checked against itself: the calls its decisions oblige against the calls its cost shows ([`docs/TURN_GRAPH.md`](docs/TURN_GRAPH.md)) |
 | `audit` | the audit trail: the event, the store port (`AuditStore`), an in-memory store, and `detail_without` for a reader that must not repeat some fields. The verbs a product audits stay with it |
+| `events` | the `TurnEvent` the sinks read, the `MetricsSink` seam with the sinks that need no backend (null, one log line, fan-out), and `configure_logging`: one stamped, timed line format for every process |
+| `access_log` | the lines OTHER libraries write (the server's access line, the HTTP client's, the memory library's) with every credential, contact id and header out of them. The table of secret routes is the host's |
+
+Wiring the last two is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#the-log-events-and-access_log).
 
 ## Multi-worker
 

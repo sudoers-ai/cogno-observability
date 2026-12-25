@@ -47,6 +47,10 @@ import), so any host emitting this shape is observable. The fields it reads: `ro
 `handoff`, `grounding_rule`, `grounding_repaired`, `provenance_refusals`, and `stages` (a
 list of `{stage, model, tokens_in, tokens_out, embedding_tokens, elapsed_ms}`).
 
+`cogno_observability.TurnEvent` is that shape, ready to fill: a plain dataclass with a default for
+everything but the tenant and the session, and no field for what anybody said. A host with facts of
+its own subclasses it, or emits its own class; the sinks read by name.
+
 That list is not maintained by hand on either side: `TurnEventLike` in `sink.py` declares it,
 `tests/test_protocol_matches_the_reads.py` holds the declaration byte-for-byte against the
 `getattr` reads in `_record`, and `tests/test_contract.py` holds it against the host's real
@@ -89,9 +93,9 @@ with `plan_spans`, never imports it either. `tests/test_tracing_off.py` checks t
 interpreter, with a control. `pip install "cogno-observability[otel]"` brings the API and the
 SDK. The exporter is the host's choice.
 
-**One sink, not a fan-out.** The host has one `metrics_sink`. To run Prometheus and traces
-together, the host composes the two sinks. This library ships the trace sink and not the
-composition.
+**One seam, several sinks.** The host has one `metrics_sink`. To run Prometheus and traces together,
+pass `FanOutMetricsSink(PrometheusMetricsSink(), trace_sink)`: every sink gets the event even after
+one raises, and the first failure is raised again so the host still sees a dead sink.
 
 ### Only metadata, and nothing that identifies the contact
 
@@ -160,6 +164,12 @@ wiring adds the fields listed in `_AWAITING_HOST_WIRING` (`tests/test_contract.p
 - `StageSample.provider`, `served_model`, `cost_usd`, `embedding_cost_usd`, `attempt` and
   `started_at`.
 
+The library's own `TurnEvent`, `StageSample` and `ToolSample` (`events.py`) already carry
+`started_at`, `tools`, `in_catalog` and both costs. Still optional, and read with a default:
+`provider`, `served_model`, `attempt` and `started_at` on a stage, `elapsed_ms` and `started_at` on a
+tool. A host that knows them adds them on a subclass; `tests/test_metrics_sink_contract.py` holds
+that list.
+
 `turn_traces` is not touched. It stays the internal source of truth.
 
 **The limit, stated:** the spans are built after the turn, from the event the host records at its
@@ -199,6 +209,53 @@ the job of the host's failed-turn record (M1), not of this sink.
 `error.type` reports two values. A failed turn sends its exception class when that is a token.
 Otherwise, and for every failed tool, it sends the spec's fallback `_OTHER`, because the core
 records a tool failure as free text.
+
+## The log: `events` and `access_log`
+
+A library logs `key=value` and creates no handler; the host configures. These two modules are the
+host's side, with the host's own choices as arguments:
+
+```python
+import hashlib, os
+from cogno_observability import (LoggingMetricsSink, SecretRoute, bind_request,
+                                 configure_process_logging, install_access_log_redaction)
+
+def digest(value: str) -> str:            # short, stable, one-way; "" for an empty value
+    return hashlib.sha256(value.encode()).hexdigest()[:12] if value else ""
+
+configure_process_logging(level=os.environ.get("LOG_LEVEL", "INFO"),
+                          fmt=os.environ.get("LOG_FORMAT", "text"), digest=digest)
+install_access_log_redaction([
+    SecretRoute("/hook/{key}", path=("key",), query=("hub.verify_token",)),
+    SecretRoute("/api/tenants/{tenant_id}/people/{person_id}", path=("person_id",)),
+])
+
+with bind_request(tenant="acme", identity=contact_id, channel="web", digest=digest):
+    ...                                   # every line in here reads [acme:<digest>] [web]
+
+sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
+```
+
+| Line | Written by | What it keeps | What never reaches a record |
+| --- | --- | --- | --- |
+| access | the server (`uvicorn.access`) | everything but the masked values | the path segments and query values **your table names** |
+| HTTP client | `httpx`, `httpcore` | method, scheme, host, status | the path, the query, the userinfo, the response headers |
+| memory library | `cogno_engram` | everything else | the scope (its digest instead), a node's label |
+| `event=turn` | `LoggingMetricsSink` | codes, counts, cost, times | the session in clear (its digest instead), the contact's id |
+
+- **The table is the whole protection of the access line.** A parameter in no row is written as it
+  came. Keep a test on your side that reads your own route decorators and fails on a path or query
+  parameter nobody classified.
+- **Put the longer row first** (`/hook/ops/{key}` before `/hook/{key}`): the shorter one would mask
+  the literal `ops` and leave the key after it.
+- **`digest` is not encryption.** A phone number has few possible values, and whoever can list them
+  can hash them all. It takes a contact list out of a leaked log; it does not make the log public.
+- **A redaction is a logger filter**, so it holds at any level and under any handler added later.
+  `uvicorn.run` replaces a logger's handlers and keeps its filters, so install the access one when
+  the app is built. A filter applies only to records logged ON its logger: if your version of
+  `cogno_engram` logs on a logger that `MEMORY_LIBRARY_LOGGERS` does not name, pass your own list.
+- **An exception's text is not covered.** `exc_info=True` prints the message of whatever was raised.
+  Write its class instead (`cogno_observability.error_class`).
 
 ## Cardinality rule
 

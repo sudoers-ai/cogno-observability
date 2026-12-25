@@ -30,9 +30,18 @@ product as a parameter:
 * :mod:`cogno_observability.turn_graph` — a recorded turn checked against itself, in shadow. It is
   not imported here: nothing on a turn's path may bring it in.
 * :mod:`cogno_observability.audit` — the audit trail's port, its event and an in-memory store.
+* :mod:`cogno_observability.events` — :class:`TurnEvent` and the :class:`MetricsSink` seam itself,
+  the sinks that need no backend, and :func:`configure_logging` with the request context.
+* :mod:`cogno_observability.access_log` — the lines OTHER libraries write (the server's access line,
+  the HTTP client's, the memory library's) with every credential and contact id out of them.
 """
 
+from cogno_observability.access_log import SecretRoute, install_access_log_redaction
 from cogno_observability.audit import AuditEvent, AuditStore, InMemoryAuditStore
+from cogno_observability.events import (FanOutMetricsSink, LoggingMetricsSink, MetricsSink,
+                                        NullMetricsSink, StageSample, ToolSample, TurnEvent,
+                                        bind_request, configure_logging, configure_process_logging,
+                                        turn_event_dict)
 from cogno_observability.exc_log import (error_class, error_mark, http_status, inner_exceptions,
                                          mask_bot_token, walk)
 from cogno_observability.instrument import attach
@@ -47,5 +56,9 @@ __all__ = ["PrometheusMetricsSink", "attach", "Metrics", "TurnEventLike",
            "ALLOWED_ATTRIBUTE_KEYS", "SEMCONV_REF",
            "error_class", "error_mark", "http_status", "inner_exceptions",
            "mask_bot_token", "walk", "redact_dsn",
-           "AuditEvent", "AuditStore", "InMemoryAuditStore"]
+           "AuditEvent", "AuditStore", "InMemoryAuditStore",
+           "TurnEvent", "StageSample", "ToolSample", "turn_event_dict", "MetricsSink",
+           "NullMetricsSink", "LoggingMetricsSink", "FanOutMetricsSink", "bind_request",
+           "configure_logging", "configure_process_logging",
+           "SecretRoute", "install_access_log_redaction"]
 __version__ = "0.1.2"
