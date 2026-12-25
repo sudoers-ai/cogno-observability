@@ -294,13 +294,13 @@ class AuditAlertSink:
 
 
 class _Pages:
-    """The pages of one condition that are out at the same moment, how many of them were not taken, and
-    whether one had said it."""
+    """The pages of one condition that are out at the same moment: how many there were, how many have not
+    come back, and whether one said it."""
 
-    __slots__ = ("out", "lost", "said")
+    __slots__ = ("all", "out", "said")
 
     def __init__(self) -> None:
-        self.out, self.lost, self.said = 0, 0, False
+        self.all, self.out, self.said = 0, 0, False
 
 
 class Alerts:
@@ -437,7 +437,7 @@ class Alerts:
             return
         group, answer = group_of(alert, self._conditions, self.deployment_id), None
         pages = self._pages.setdefault(group, _Pages())
-        pages.out += 1
+        pages.all, pages.out = pages.all + 1, pages.out + 1
         try:
             answer, error = await attempt(lambda: pager.deliver(alert), self._each_s)
             if error is not None:                  # a foreign transport, or one that hangs
@@ -446,17 +446,16 @@ class Alerts:
         finally:                                   # a caller that was cancelled was not paged for either
             pages.out -= 1
             pages.said |= answer is True or answer is HELD
-            pages.lost += answer is not True and answer is not HELD
             if not pages.out:
                 del self._pages[group]
                 self._tell_undelivered(alert, pages)
 
     def _tell_undelivered(self, alert: Alert, pages: _Pages) -> None:
-        """The last page of a condition came back: were all of them refused?"""
+        """The last page of a condition came back: did none of them say it?"""
         if pages.said or self._on_undelivered is None:
             return
         try:
-            self._on_undelivered(alert, pages.lost)
+            self._on_undelivered(alert, pages.all)
         except Exception as exc:  # noqa: BLE001 — the host's counter is not the alert's business
             log.warning("event=ops_alert_hook_failed kind=%s error=%s", alert.kind, error_class(exc))
 

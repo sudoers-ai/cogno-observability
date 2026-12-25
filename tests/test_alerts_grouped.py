@@ -168,6 +168,18 @@ def test_when_every_page_hangs_the_callers_wait_what_they_were_told_and_it_is_sa
     assert raised(carrier, 50, at_once=True, within_s=10) == [50] and carrier.took == 0
 
 
+def test_without_an_alerter_one_waits_for_three_pages_and_gives_up_with_a_line(caplog):
+    carrier = Carrier(*["hang"] * 9)
+
+    async def go():
+        one = pager(carrier)
+        return await asyncio.gather(*(one.deliver(Row(kind="van_lost", tenant_id=f"t{n}")) for n in range(9)))
+    answers, took = timed(go())
+    assert answers == [False] * 9 and carrier.asked == 4 and took == pytest.approx(16)      # three, and its own
+    assert [r.getMessage() for r in caplog.records] == [
+        "event=ops_alert_delivery_failed kind=van_lost error=TimeoutError status=-"] * 9
+
+
 def test_a_language_that_hangs_costs_a_quarter_of_the_time_and_not_the_page():
     carrier = Carrier()
     answer, took = timed(pager(carrier, language_of=Hangs()).deliver(Row(kind="van_lost", tenant_id="t1")))
@@ -225,6 +237,12 @@ def test_a_message_the_operator_was_not_given_holds_no_other(answer):
     assert len(send.given) == 3
 
 
+async def test_an_operator_that_holds_by_itself_is_not_counted_here(caplog):
+    alerts = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, operator_delivery=Door(HELD, HELD))
+    assert await alerts.raise_alert("van_lost", tenant_id="t1") is True
+    assert caplog.records == []
+
+
 # ── the grouping by itself ──────────────────────────────────────────────────────────────────
 def test_one_waits_so_long_and_no_longer():
     async def go():
@@ -262,6 +280,46 @@ def test_a_turn_handed_to_one_who_left_goes_to_the_next():
             await second
         return await third, len(answers.given)
     assert timed(go(True)) == timed(go(False)) == ((True, 1), 1.0)
+
+
+def test_one_who_leaves_as_another_is_taken_gives_nothing_back():
+    async def go():
+        group, answers = OneOfMany(60, 100, loop_clock), Door()
+
+        async def taken():
+            await asyncio.sleep(1)
+            asyncio.get_running_loop().call_soon(second.cancel)
+            return True
+        first = asyncio.ensure_future(group.send("k", taken))
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(group.send("k", answers))
+        assert await first is True
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        return await group.send("k", answers), answers.given
+    assert timed(go())[0] == (HELD, [])
+
+
+@pytest.mark.parametrize("leaves", ["cancelled", "tired"])
+def test_one_who_left_before_the_end_is_given_no_turn(leaves):
+    """The second goes away while the first is still on its way, and the third is the next."""
+    async def go():
+        group, answers = OneOfMany(60, 5, loop_clock), Door()
+
+        async def refused():
+            await asyncio.sleep(6)
+            return False
+        first = asyncio.ensure_future(group.send("k", refused))
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(group.send("k", answers))
+        await asyncio.sleep(2)
+        third = asyncio.ensure_future(group.send("k", answers))
+        if leaves == "cancelled":
+            second.cancel()
+        with pytest.raises(asyncio.CancelledError if leaves == "cancelled" else TimeoutError):
+            await second
+        return await third, await first, len(answers.given)
+    assert timed(go()) == ((True, False, 1), 6.0)
 
 
 async def test_a_key_is_its_own_and_what_is_over_is_not_kept():
