@@ -17,6 +17,7 @@ from typing import Any, Optional, Protocol, runtime_checkable
 
 from prometheus_client import CollectorRegistry
 
+from cogno_observability.exc_log import error_class
 from cogno_observability.metrics import Metrics, _get_or_create
 
 log = logging.getLogger("cogno_observability.sink")
@@ -76,7 +77,7 @@ class PrometheusMetricsSink:
     """A ``MetricsSink`` that records each turn to Prometheus counters/histograms.
 
     ``record`` is **best-effort**: monitoring must never break a turn, so any error while recording
-    is swallowed with a warning (the parent did the same). Set ``tenant_label=True`` ONLY on a
+    is swallowed with a warning that carries its class and never its message. Set ``tenant_label=True`` ONLY on a
     small/bounded fleet — it adds a ``tenant`` label to the turn counter (unbounded tenants would
     explode cardinality; off by default)."""
 
@@ -99,7 +100,7 @@ class PrometheusMetricsSink:
         try:
             self._record(event)
         except Exception as exc:  # noqa: BLE001 — observability must not break the turn
-            log.warning("event=metrics_record_failed error=%s", exc)
+            log.warning("event=metrics_record_failed error=%s", error_class(exc))
 
     def _record(self, e: Any) -> None:
         m = self._m

@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`cogno_observability.turn_graph`** — a recorded turn checked against itself, in shadow: the calls
+  its decisions oblige against the calls its cost shows (`docs/TURN_GRAPH.md`). Not imported by the
+  package, so nothing on a turn's path brings it in.
+- **`cogno_observability.audit`** — the audit trail's event (`AuditEvent`), its store port
+  (`AuditStore`), an in-memory store, and `detail_without` for a reader that must not repeat some
+  fields. The verbs a product audits stay with it.
+- **`cogno_observability.events`** — the `TurnEvent` the sinks read, with its `StageSample` and
+  `ToolSample`; the `MetricsSink` protocol and the sinks that need no backend (`NullMetricsSink`,
+  `LoggingMetricsSink`, `FanOutMetricsSink`); and `configure_logging`, `configure_process_logging`
+  and `bind_request`: one stamped, timed line format. An identifier is bound and written only as the
+  digest the caller passes. A fact that belongs to one product goes on a subclass of the event.
+- **`cogno_observability.access_log`** — filters over the lines other libraries write.
+  - The server's, for a request and for a WebSocket: every query value is masked unless the host
+    names its parameter in `keep_query`, and a path segment is masked by a row of the host's table
+    (`SecretRoute`). `mask_query=False` masks what the rows name only. `configure_logging` installs
+    the default, and `install_access_log_redaction` puts the host's in its place.
+  - The HTTP client's: the method, the host and the status, and no path, query or header.
+  - The memory library's: a scope goes as its digest, a label not at all.
+- **`cogno_observability.prompt_capture`** — one redacted section of the voice's prompt around a
+  flagged turn, with the previous one of the same session and the same owner, its expiry, and the
+  loop that enforces it (`docs/PROMPT_CAPTURE.md`). The owner is a required argument, and an empty one
+  keeps nothing. No line of the module carries the section or an exception's message.
+
+### Changed
+
+- `metrics_record_failed` writes the class of the error (`error_class`), like every other line of the
+  package.
+
 ## 0.1.2 — 2026-12-10
 
 ### Added
