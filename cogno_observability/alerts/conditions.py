@@ -322,9 +322,9 @@ class Alerts:
 
         ``tenant_id`` is required: an alert is about one company or about the deployment, and the caller
         says which. An empty or blank one is REFUSED, with a line: nothing is written or sent under
-        nobody's name. ``detail`` keeps whole numbers and the condition's
-        own words. A kind no table declares is raised all the same, under a digest of its name, and
-        said: losing the signal is the failure this exists to remove."""
+        nobody's name. ``detail`` keeps whole numbers and the condition's own words. A kind no table
+        declares is raised all the same, under a digest of its name, and said: losing the signal is the
+        failure this exists to remove."""
         try:
             condition = self._conditions.get(kind)
             name, tenant = declared_name(kind, self._conditions), str(tenant_id or "").strip()

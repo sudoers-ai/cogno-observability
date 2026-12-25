@@ -116,7 +116,7 @@ runs on the loop can end it.
 * Waits are finite and above zero. The carrier's own wait is per condition, whatever the company. The slot is
   taken before the page is sent, so fifty companies that lose one provider at the same moment are one page;
   the wait counts from when the carrier took it. A page that was refused, failed or was cut short gives the
-  slot back: it held only the alerts that came while it was on its way.
+  slot back: it held only the alerts that came while it was on its way. The kinds no table declares share one.
 
 ## A process that watches itself
 

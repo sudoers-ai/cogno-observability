@@ -147,6 +147,14 @@ def test_a_page_that_was_not_taken_gives_its_slot_back(failure):
     assert first == [False, False] and then == [True, False] and len(client.sent) == 2
 
 
+async def test_kinds_nobody_declared_are_one_page_and_one_slot():
+    client = Client()
+    one = pager(client)
+    answers = [await one.deliver(Alert(f"kind_{n}", tenant_id="t1")) for n in range(50)]
+    assert answers == [True] + [False] * 49 and len(client.sent) == len(one._slots) == 1
+    assert await one.deliver(Alert("van_lost", tenant_id="t1")) is True
+
+
 def test_a_page_cut_short_gives_its_slot_back():
     client = Slow(seconds=3600)
 

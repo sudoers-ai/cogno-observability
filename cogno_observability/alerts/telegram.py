@@ -14,7 +14,8 @@ the BODY of an answer is never read: a provider's free text lives there.
 **The throttle is per CONDITION.** Ten tenants that lose one provider in one minute are ten audit rows
 and one page. The page's slot is taken BEFORE it is sent, in one step, so ten that come at the same
 moment are one page too. A page that was not taken, for whatever reason, gives its slot back: the next
-alert of that condition is sent, and only those that came while it was on its way were held by it.
+alert of that condition is sent, and only those that came while it was on its way were held by it. The
+kinds no table declares share one slot: their message is the same one.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
 from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds
-from cogno_observability.alerts.redaction import (MASK, Secret, checked_token, install_token_redaction,
-                                                  mask_tokens, redact)
+from cogno_observability.alerts.redaction import (MASK, UNDECLARED, Secret, checked_token,
+                                                  install_token_redaction, mask_tokens, redact)
 from cogno_observability.exc_log import error_class, http_status
 
 __all__ = ["DEFAULT_API_BASE", "TelegramAlertDelivery", "configured_transport"]
@@ -111,7 +112,8 @@ class TelegramAlertDelivery:
         retry in the one case where retrying is wrong."""
         try:
             kind = self._texts.kind_of(alert)
-            slot = self._reserve(kind)
+            shared = kind if kind in self._texts.conditions else UNDECLARED
+            slot = self._reserve(shared)
             if slot is None:
                 self.suppressed += 1
                 return False
@@ -122,7 +124,7 @@ class TelegramAlertDelivery:
                 if accepted:
                     slot[0] = self._now()
                 else:
-                    self._release(kind, slot)
+                    self._release(shared, slot)
             if not accepted:
                 log.warning("event=ops_alert_delivery_refused kind=%s status=%s", kind, status)
             return accepted
