@@ -17,7 +17,7 @@ from typing import Any, Collection, List, Mapping
 from cogno_observability.alerts.conditions import pick
 from cogno_observability.alerts.ledger import subject_name
 from cogno_observability.alerts.redaction import (clean_value, declared_name, declared_words,
-                                                  evidence)
+                                                  evidence, one_word)
 
 __all__ = ["FAILING", "INSUFFICIENT", "OK", "READING_STATES", "READING_WORDS", "Reading", "Target",
            "alive_reading", "declare", "health_reading", "loop_readings", "probe_reading",
@@ -149,7 +149,7 @@ def loop_readings(target: str, snapshot: Any, *, bad: "Collection[str]", ok: str
             failed = row.get("failures")
             value = f"{state} failed_ticks={failed if type(failed) is int else 0}"
             if row.get("error"):
-                value += f" error={row.get('error')}"
+                value += f" error={one_word(row.get('error'))}"
             out.append(Reading(target, FAILING, subject=subject, value=value))
         else:
             out.append(Reading(target, OK if state == ok else INSUFFICIENT, subject=subject,
@@ -164,7 +164,7 @@ def health_reading(target: str, payload: Any, *, owned_elsewhere: "Collection[st
         return Reading(target, INSUFFICIENT)
     axes = sorted(str(a) for a in (payload.get("degraded") or ()) if str(a) not in owned_elsewhere)
     if axes:
-        return Reading(target, FAILING, value="degraded axes=" + ",".join(axes))
+        return Reading(target, FAILING, value="degraded axes=" + ",".join(map(one_word, axes)))
     return Reading(target, OK, value="ok")
 
 

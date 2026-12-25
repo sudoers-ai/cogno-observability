@@ -74,9 +74,17 @@ Condition("queue_stuck", what=…, who_acts=…, detected_at=("worker:watch",),
 | `queued=12 state=stalled` | `queued=12 state=stalled` |
 | `queued=12 state=<any other text>` | `queued=12 state=undeclared` |
 | a sentence, a key, a password | `undeclared` |
+| a telephone number, or a code of four digits and more, however it is spaced | `undeclared` |
 
-* **What is kept**: a declared word, a whole number of at most nine digits, and `name=value`, `a,b` and
-  `word:3` made of them. A number that stands alone goes too when anything beside it was not declared.
+* **What is kept**: a declared word, a whole number of at most nine digits **that a declared word names**
+  (`name=3`, `word:3`), and `name=value` and `a,b` made of them.
+* **A declared name is a promise** that what follows it is a count or a word of yours. Do not pass, under it, a
+  field that somebody else fills: `error=<the text of an error>` may be `error=1234`. The readers of this
+  package write an error and an axis only when it is one word.
+* **A number that nothing names** is kept when it is the only one of the text, has three digits at most and
+  nothing beside it was undeclared. Give a number its name: `queued=1200`, not `1200`.
+* **Groups of digits beside each other are one number written in pieces**, whatever joins them (a space, a dot,
+  a dash, a parenthesis, a comma), and go whole: `queued=12 34` is `queued=undeclared`.
 * `Condition.words` declares the vocabulary of an alert, and `Target.words` what a reading adds to the
   words of the readers here (`READING_WORDS`). `CountedNotice(words=…)` declares the names of its errors.
 * **A name nobody declared** (the kind of an alert, the subject of a reading, a target) is written as

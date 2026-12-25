@@ -178,6 +178,50 @@ def test_evidence_replaces_the_rest_by_one_word(value, kept):
     assert evidence("queued=3 state=dead") == "undeclared"               # nobody declared a word
 
 
+#: Invented numbers, in the ways people write them.
+TELEPHONES = ("0073918402", "739184026", "73918-4026", "73918 4026", "00 73918 4026", "00 73918-4026",
+              "(00) 73918-4026", "(00)73918-4026", "+00 00 73918-4026", "+00(00)739184026", "+000073918402",
+              "00.73918.4026", "00-73918-4026", "00 7 3918 4026", "73918\u00a04026", "73918\u20134026",
+              "73918/4026", "7391 - 8402", "+00 73918\t4026", "00_73918_4026", "73918 _ 4026")
+CODES = ("739184", "7391", "739 184", "739-184", "739.184", "73 91 84", "7 3 9 1 8 4", "73,91,84", "739:184",
+         "739, 184", "00739184", "739\u200b184", "-7391")
+#: Where they are found. The digit 3 of a context is a count somebody declared.
+AROUND = ("{}", "my number is {}", "word,{}", "word {}", "word:{}", "word={}", "word, {}", "{} word", "{},word",
+          "dead {}", "dead,{}", "dead, {}", "{} dead", "{},dead", "dead {} dead", "queued=3 {}", "{} queued=3",
+          "queued=3 state=dead {}", "queued=3,{}", "state=dead,{}", "axes=disk,{},db", "error=Time.Out:3 {}",
+          "3 {}", "{} 3", "({})", '"{}"', "{}.", "{};", "a\n{}", "- {}", "{} -", "undeclared {}", "undeclared:{}",
+          "undeclared={}", "undeclared,{}", "state=undeclared {}", "queued=3 word {}")
+#: Where one group of digits is what the declared word names, and several are not.
+NAMED = ("queued={}", "dead:{}", "queued={} state=dead", "error=Time.Out:{}", "state=dead queued={} word")
+
+
+@pytest.mark.parametrize("written", [*TELEPHONES, *CODES], ids=ascii)
+def test_no_telephone_and_no_code_survives_wherever_it_is(written):
+    pieces = re.findall(r"\d+", written)
+    for around in (*AROUND, *(NAMED if len(pieces) > 1 else ())):
+        for text in (around.format(written), clean_value(around.format(written))):       # an alert, a reading
+            found = evidence(text, WORDS)
+            assert re.sub(r"\D", "", found) in ("", "3"), (text, found)
+            assert evidence(found, WORDS) == found
+
+
+def test_one_number_that_nothing_names_is_kept_alone_and_short():
+    for kept in ("999", "-999", "dead 503", "queued=739184 dead 3", "axes=disk,3", "dead -", 999, -999):
+        assert evidence(kept, WORDS) == str(kept)
+    for value, found in (("1000", "undeclared"), (1000, "undeclared"), (-1000, "undeclared"),
+                         ("dead 3 dead 4", "dead undeclared dead undeclared"), ("dead,3,4", "dead,undeclared"),
+                         ("axes=3,disk 4", "axes=undeclared,disk undeclared"), ("3 x", "undeclared"),
+                         ("word,3 queued=4", "undeclared queued=4"), ("dead 3 state=x", "dead undeclared state=undeclared")):
+        assert evidence(value, WORDS) == found
+    assert evidence("undeclared=3 undeclared:3", WORDS | {"undeclared"}) == "undeclared"
+
+
+@pytest.mark.parametrize("value", ["queued=739184026 state=dead", "error=Time.Out:739184,dead:4", "dead:3",
+                                   "queued=0 state=-", "queued=-12 axes=disk,db"])
+def test_a_number_its_word_names_is_as_it_was_written(value):
+    assert evidence(value, WORDS) == value
+
+
 def test_evidence_is_cut_between_items():
     assert evidence("queued=12345 " * 30, WORDS) == " ".join(["queued=12345"] * 15)
     assert len(evidence("dead " * 200, WORDS)) == 199

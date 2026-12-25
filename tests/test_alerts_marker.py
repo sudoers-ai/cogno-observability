@@ -25,7 +25,8 @@ WORD, NUMBER = "zqxmarker", "739184"
 TEXTS = [WORD, WORD.upper(), f"password={WORD}", f"n=3 {WORD}", f"{WORD}=3", f"3 {WORD} 4", f"kiln={WORD},ok",
          f"kiln:{WORD}", f"{WORD}:3", f"my code is {NUMBER}", f"error={WORD}.{WORD}", f"a\n{WORD}\u2028b",
          f"dear {WORD}, call me on +00 {NUMBER} {NUMBER}", f"/bot{TOKEN}/{WORD}", f"{WORD}-" * 40,
-         f"{WORD} " * 400, f"{NUMBER}{NUMBER}", f"undeclared {WORD}"]
+         f"{WORD} " * 400, f"{NUMBER}{NUMBER}", f"undeclared {WORD}", NUMBER, f"word,{NUMBER}", f"3 {NUMBER} 3",
+         f"00 {NUMBER} {NUMBER}", f"(00) {NUMBER}-3", f"undeclared:{NUMBER}", f"undeclared={NUMBER}"]
 
 KINDS = {kind: Condition(kind, {"en": "It stopped."}, {"en": "Start it."}, ("watch",))
          for kind in ("kiln_cold", "van_lost")}
@@ -154,6 +155,7 @@ async def test_nothing_somebody_wrote_leaves_with_a_reading(caplog):
                     Reading("oven", text, text, text), text,
                     *loop_readings("loops", {text: row, "sweep": row}, bad=("dead",), ok="fine"),
                     health_reading("oven", {"status": text, "degraded": [text, "db"]}),
+                    health_reading("oven", {"status": text, "degraded": [text]}),
                     queue_reading("oven", {"queued": 3, "beat_age_s": 9, "stalled": state[0] == FAILING})]
         monitor = AvailabilityMonitor(TARGETS, NoticeTexts(TARGETS), Ledger(TARGETS), delivery=one, store=one,
                                       sources=[source], tenant=lambda: "home", retry_s=600,

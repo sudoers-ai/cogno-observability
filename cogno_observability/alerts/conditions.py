@@ -18,9 +18,9 @@ said: read as the deployment, it would reach people that company never named.
 tenant's dead channel must not silence another's. It is local to the process. What it swallows is
 counted (:attr:`Alerts.suppressed`).
 
-**What travels.** ``Alert.detail`` is EVIDENCE: whole numbers and the words its condition declares
-(:attr:`Condition.words`). Anything else, a password, a key or a message a person wrote, is replaced by
-one fixed word when the alert is built (:func:`~cogno_observability.alerts.redaction.evidence`), and a
+**What travels.** ``Alert.detail`` is EVIDENCE: the words its condition declares (:attr:`Condition.words`) and
+the whole numbers they name. Anything else, a password, a telephone number or a message a person wrote, is
+replaced by one fixed word when the alert is built (:func:`~cogno_observability.alerts.redaction.evidence`), and a
 kind no table declares travels as a digest of its name.
 
 ``verbatim_detail=True`` is DANGEROUS and off. It keeps the caller's text as it came, without a bot
@@ -118,7 +118,7 @@ class Condition:
     ``what`` and ``who_acts`` are read by a PERSON, so each is ``{language: text}``. ``detected_at``
     names the places that raise it: a condition nobody detects is a wish, and is refused. ``words`` is
     the whole vocabulary of its evidence (``("queued", "state", "stuck")`` for ``queued=3 state=stuck``);
-    without one an alert of this kind carries whole numbers only."""
+    without one an alert of this kind carries one small number at most."""
 
     kind: str
     what: "Mapping[str, str]"
@@ -147,7 +147,7 @@ class Alert:
     it was given: an id is not a secret, and one changed because it looks like a token would be another
     company's. Neither of the two other texts keeps a bot token or a control character, whoever builds it.
 
-    ``detail`` keeps whole numbers and ``words``, the vocabulary of the condition;
+    ``detail`` keeps ``words``, the vocabulary of the condition, and the numbers they name;
     ``verbatim_detail=True`` is DANGEROUS and keeps any text (see the module)."""
 
     kind: str
@@ -351,7 +351,7 @@ class Alerts:
 
         ``tenant_id`` is required: an alert is about one company or about the deployment, and the caller
         says which. An empty or blank one is REFUSED, with a line: nothing is written or sent under
-        nobody's name. ``detail`` keeps whole numbers and the condition's own words. A kind no table
+        nobody's name. ``detail`` keeps the condition's own words and the numbers they name. A kind no table
         declares is raised all the same, under a digest of its name, and said: losing the signal is the
         failure this exists to remove."""
         try:

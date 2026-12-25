@@ -40,8 +40,8 @@
   - `Alerts` writes an alert in every sink and offers it to a pager and to the operator a company named, at
     most once per condition, company and wait. It never raises, and it holds the caller for at most
     `within_s`: a destination that hangs or breaks neither delays nor silences another.
-  - The evidence of an alert is whole numbers and the words its condition declares. Anything else is one
-    fixed word in the log, in the audit trail and in the notice. `verbatim_detail=True` keeps the caller's
+  - The evidence of an alert is the words its condition declares and the whole numbers they name. Anything
+    else, a telephone number and a code included, is one fixed word in the log, in the audit trail and in the notice. `verbatim_detail=True` keeps the caller's
     text, is dangerous, and is off.
   - An alert is about one company, or about the deployment under the id the host reserved for it: an empty
     id is refused. One about the deployment goes to the platform's operator only, unless

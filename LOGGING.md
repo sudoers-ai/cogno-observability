@@ -79,7 +79,7 @@ reason, the CLASS of an error, an HTTP status, a number, or a name of the host's
 the class of a transport). A kind, a target or a subject nobody declared goes as a digest of its name.
 
 `ops_alert` carries two things more: the remedy, which is the host's own text (`who_acts`), and the evidence,
-which is declared words and whole numbers. **With `verbatim_detail=True` the evidence is whatever the caller
+which is declared words and the numbers they name. **With `verbatim_detail=True` the evidence is whatever the caller
 wrote**: that option is dangerous, and off.
 
 A company and an operator go as what the host's `digest` answers, and as `-` without one: a `digest` that

@@ -78,6 +78,25 @@ def test_loops():
     assert loop_readings("loops", None, bad=(), ok="fine") == []
 
 
+def test_what_the_readers_write_is_told_as_they_wrote_it():
+    known = Target("loops", {}, {}, {}, 1, 1, words=("dead", "ValueError", "disk", "queue"), subjects=("a",))
+    for number in (0, 7, 4821, 739184, 739184026, 999999999):
+        for reading in (queue_reading("loops", {"queued": number, "beat_age_s": number, "stalled": True}),
+                        probe_reading("loops", number + 1 if number < 999999999 else 9, advertised=True, confirm=2),
+                        *loop_readings("loops", {"a": {"state": "dead", "failures": number, "error": "ValueError"}},
+                                       bad=("dead",), ok="fine"),
+                        health_reading("loops", {"status": "bad", "degraded": ["queue", "disk"]})):
+            assert reading.value and known.told(reading) == reading
+
+
+@pytest.mark.parametrize("text", ["739184", "00 73918 4026", "it broke queued=739184", " Refused", 739184, ["x"]],
+                         ids=repr)
+def test_a_name_that_is_not_one_word_is_not_a_count_of_that_field(text):
+    [loop] = loop_readings("loops", {"a": {"state": "dead", "failures": 4, "error": text}}, bad=("dead",), ok="fine")
+    assert loop.value == "dead failed_ticks=4 error=undeclared"
+    assert health_reading("loops", {"status": "bad", "degraded": [text]}).value == "degraded axes=undeclared"
+
+
 def test_health_and_a_live_read():
     payload = {"status": "bad", "degraded": ["queue", "db", "disk"]}
     assert health_reading("oven", payload, owned_elsewhere=("db",)) == Reading(

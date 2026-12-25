@@ -18,8 +18,9 @@ request a traceback can print. So the token is held at four doors:
 
 **A shape catches a token and nothing else.** A password, a key of another service and a message a
 person wrote look like any other text, so what an alert carries as evidence is not searched for them: it
-is rebuilt by :func:`evidence` from the words somebody declared and from whole numbers, and the rest
-becomes :data:`UNDECLARED`.
+is rebuilt by :func:`evidence` from the words somebody declared and from the whole numbers those words name,
+and the rest becomes :data:`UNDECLARED`. A telephone number and a code are numbers too, so one that nothing
+names is kept only when it is alone and short.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from cogno_observability.access_log import HTTP_CLIENT_LINE_UNREADABLE, HTTP_CLI
 
 __all__ = ["CLIENT_LOGGERS", "COMPRESSED_HEADER_LOGGERS", "MASK", "Secret", "TokenRedaction",
            "UNDECLARED", "clean_value", "declared_name", "declared_words", "evidence", "flat",
-           "install_token_redaction", "mask_tokens", "one_line", "redact", "token_forms"]
+           "install_token_redaction", "mask_tokens", "one_line", "one_word", "redact", "token_forms"]
 
 #: What stands where a token was. A marker and not an empty string: a reader can tell a redaction from
 #: a bug.
@@ -70,8 +71,13 @@ _MIN_ID = 5
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
 #: Nine digits at most: a count fits, and a telephone number with its area does not.
 _NUMBER = re.compile(r"-?[0-9]{1,9}")
-#: An item with no letter: a number nobody named.
+#: What a number nobody named may be: a small count or a status, and no code.
+_SMALL = re.compile(r"-?[0-9]{1,3}")
+#: A part with no letter: a number nobody named, or the sign that stands for none.
 _NAMELESS = re.compile(r"[^A-Za-z_]*")
+#: A word, which is stepped over with the digits it ends in; or groups of digits with anything between them
+#: but a letter and ``=``, which is how a telephone number, a card and a code in two halves are written.
+_GROUPS = re.compile(r"[^\W\d][\w.-]*|(\d+(?:(?:[^\w=]|_)+\d+)+)")
 _REPLACED = re.compile(UNDECLARED + r"(_[0-9a-f]{8})?")
 _MAX_READ, _MAX_WRITTEN = 1000, 200
 #: The attributes every record has. Any other was put there by ``extra=``.
@@ -190,6 +196,12 @@ def declared_words(words: "Iterable[str]") -> "FrozenSet[str]":
     return table
 
 
+def one_word(text: Any) -> str:
+    """``text`` when it is written like a declared word can be, :data:`UNDECLARED` when it is not: for a field
+    that names something (a class, a state, an axis), where a number would pass for the count of that name."""
+    return text if isinstance(text, str) and _WORD.fullmatch(text) else UNDECLARED
+
+
 def declared_name(name: str, table: "Collection[str]") -> str:
     """``name`` when ``table`` declares it. When it does not, ``undeclared_`` and eight hexadecimal digits
     of its SHA-256: two such names stay two, whoever wrote the code can tell which is which, and the text
@@ -210,12 +222,22 @@ def _part(part: str, words: "AbstractSet[str]") -> str:
     return UNDECLARED
 
 
-def _item(item: str, words: "AbstractSet[str]") -> str:
-    """``word``, ``name=value`` or ``name=value,value``. A name nobody declared takes its value with it."""
+def _loose(item: str) -> "List[str]":
+    """The numbers of an item that nothing names: neither ``name=3`` nor ``word:3``."""
+    _, equals, values = item.rpartition("=")
+    parts = values.split(",")
+    return [] if equals and len(parts) == 1 else [part for part in parts if _NUMBER.fullmatch(part)]
+
+
+def _item(item: str, words: "AbstractSet[str]", loose: bool) -> str:
+    """``word``, ``name=value`` or ``name=value,value``. A name nobody declared takes its value with it, and
+    without ``loose`` a number that nothing names goes too."""
     name, equals, values = item.partition("=")
     if equals and name not in words:
         return UNDECLARED
     parts = [_part(part, words) for part in (values if equals else item).split(",")]
+    if not loose and not (equals and len(parts) == 1):
+        parts = [UNDECLARED if _NAMELESS.fullmatch(part) else part for part in parts]
     kept = [part for i, part in enumerate(parts) if part != UNDECLARED or parts[i - 1:i] != [UNDECLARED]]
     return (name + equals if equals else "") + ",".join(kept)
 
@@ -225,18 +247,24 @@ def evidence(value: Any, words: "AbstractSet[str]" = frozenset()) -> str:
     join them (``name=3``, ``name=word``, ``a,b``, ``word:3``). Everything else is :data:`UNDECLARED`,
     once per run, so not even the length of a message is told. Total.
 
-    A number that stands alone is kept only in a text with nothing undeclared in it: "my code is 4821" is
-    a text somebody wrote, and its number goes with it."""
+    **A number is kept because something names it**: ``name=3``, or a word it counts (``word:3``). One that
+    nothing names is kept when it is the only one, has three digits at most, and nothing in the text is
+    undeclared: "my code is 4821" is a text somebody wrote, and its number goes with it. Groups of digits
+    beside each other (``11 98765 4321``, ``98765-4321``) are one number written in pieces, and go whole, with
+    the name they came under kept."""
     if type(value) is int:
-        return str(value) if -10 ** 9 < value < 10 ** 9 else UNDECLARED
+        return str(value) if -1000 < value < 1000 else UNDECLARED
     if value is None or value == "":
         return ""
     if not isinstance(value, str) or len(value) > _MAX_READ:
         return UNDECLARED
-    known = words | {UNDECLARED}
-    items = [_item(item, known) for item in value.split()]
-    if any(UNDECLARED in item for item in items):
-        items = [UNDECLARED if _NAMELESS.fullmatch(item) else item for item in items]
+    words = words - {UNDECLARED}                   # it names nothing, whoever wrote it
+    said = _GROUPS.sub(lambda found: UNDECLARED if found[1] else found[0], value).split()
+    items = [_item(item, words, True) for item in said]
+    numbers = [number for item in items for number in _loose(item)]
+    if (len(numbers) > 1 or not all(map(_SMALL.fullmatch, numbers))
+            or any(UNDECLARED in item for item in items)):
+        items = [_item(item, words, False) for item in said]
     kept: "List[str]" = []
     for item in items:
         if item == UNDECLARED and kept and kept[-1].endswith(UNDECLARED):
