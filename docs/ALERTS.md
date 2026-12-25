@@ -114,7 +114,8 @@ never that work's problem.
   hangs, whoever waited for it then has time for a whole one. A page whose answer never came may have been
   taken, and the next is sent: read twice is better than not at all.
 * **When no page of a condition was taken, `on_undelivered(alert, how_many)` is called once**, with how many
-  alerts of it were out at that moment. One taken page says it for all of them, and nothing is called.
+  alerts of it were out at that moment. One taken page says it for all of them, and nothing is called. One the
+  pager held, because a page had said it before, is not a failure: `deliver` answers `HELD` for it.
 * A switch (`armed`) that raises is read as off, and a hook that raises is a line. Neither keeps the operator
   from being told.
 

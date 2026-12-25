@@ -9,7 +9,7 @@ from types import SimpleNamespace as Row
 
 import pytest
 
-from cogno_observability.alerts import Alert, Alerts, TelegramAlertDelivery, configured_transport
+from cogno_observability.alerts import HELD, Alert, Alerts, TelegramAlertDelivery, configured_transport
 from alerts_fixtures import BOX, CONDITIONS, TEXTS, TOKEN, Boom, Clock, Door, timed
 
 
@@ -95,7 +95,7 @@ async def test_the_wait_is_per_condition_and_starts_when_the_page_was_taken():
     assert answers == [False, False, True, False] and one.suppressed == 1
     assert await one.deliver(Alert("van_lost")) is True
     clock.at = 1059.9
-    assert await one.deliver(Alert("kiln_cold")) is False
+    assert await one.deliver(Alert("kiln_cold")) is HELD
     clock.at = 1060
     assert await one.deliver(Alert("kiln_cold")) is True
     assert one.suppressed == 2 and len(client.sent) == 5
@@ -145,7 +145,7 @@ def test_when_a_page_was_not_taken_the_next_of_those_who_waited_is_sent(failure)
                                        for t in ("t1", "t2", "t3")))
         return first, await one.deliver(Alert("kiln_cold", tenant_id="t4")), one.suppressed
     (first, then, held), _ = timed(one_then_another())
-    assert first == [False, True, False] and then is False and held == 2 and len(client.sent) == 2
+    assert first == [False, True, HELD] and first[2] is then is HELD and held == 2 and len(client.sent) == 2
 
 
 async def test_kinds_nobody_declared_are_one_page_and_one_slot():

@@ -41,6 +41,7 @@ from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequ
 
 from cogno_observability.access_log import Digest
 from cogno_observability.alerts.bounded import attempt
+from cogno_observability.alerts.grouped import HELD
 from cogno_observability.alerts.redaction import (UNDECLARED, declared_name, declared_words, evidence,
                                                   flat, one_line)
 from cogno_observability.audit import AuditEvent
@@ -250,10 +251,11 @@ class AlertDelivery(Protocol):
     """What may carry an alert to a person.
 
     ``True`` means the CARRIER accepted it, which is not a person having read it: nothing built on this
-    may report that somebody was notified. Anything else means it did not go out. An implementation
-    must not raise."""
+    may report that somebody was notified.
+    :data:`~cogno_observability.alerts.grouped.HELD` means that another message had said the same thing.
+    Anything else means it did not go out. An implementation must not raise."""
 
-    async def deliver(self, alert: Alert) -> bool: ...
+    async def deliver(self, alert: Alert) -> int: ...
 
 
 class LoggingAlertSink:
@@ -292,12 +294,13 @@ class AuditAlertSink:
 
 
 class _Pages:
-    """The pages of one condition that are out at the same moment, and how many of them were not taken."""
+    """The pages of one condition that are out at the same moment, how many of them were not taken, and
+    whether one had said it."""
 
-    __slots__ = ("out", "lost", "taken")
+    __slots__ = ("out", "lost", "said")
 
     def __init__(self) -> None:
-        self.out, self.lost, self.taken = 0, 0, False
+        self.out, self.lost, self.said = 0, 0, False
 
 
 class Alerts:
@@ -311,7 +314,8 @@ class Alerts:
       a tenant that named somebody has decided;
     * ``on_undelivered(alert, how_many)`` is told when the pager took no page of a condition, for the host
       that counts how often its own pager failed. The alerts of one condition that were out at the same
-      moment are one call, with how many they were;
+      moment are one call, with how many they were, and one the pager HELD, because a page had said it, is
+      no failure;
     * ``within_s`` is the most a caller waits, whatever hangs: half of it for the sinks, which are written
       together, then half for the two deliveries, which leave together. Each destination has its own
       time and its own ending, so one that hangs or breaks neither delays nor silences another. It is
@@ -431,15 +435,15 @@ class Alerts:
                             error_class(error))
         finally:                                   # a caller that was cancelled was not paged for either
             pages.out -= 1
-            pages.taken |= answer is True
-            pages.lost += answer is not True
+            pages.said |= answer is True or answer is HELD
+            pages.lost += answer is not True and answer is not HELD
             if not pages.out:
                 del self._pages[group]
                 self._tell_undelivered(alert, pages)
 
     def _tell_undelivered(self, alert: Alert, pages: _Pages) -> None:
         """The last page of a condition came back: were all of them refused?"""
-        if pages.taken or self._on_undelivered is None:
+        if pages.said or self._on_undelivered is None:
             return
         try:
             self._on_undelivered(alert, pages.lost)

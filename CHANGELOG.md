@@ -48,7 +48,7 @@
     `broadcast_deployment_alerts=True`. When nobody is named, a line says so.
   - `TelegramAlertDelivery` carries an alert to a chat, one page per condition and wait, however many
     companies raise it at the same moment: while one is on its way the others wait, and when it was not taken
-    the next is sent. The companies share a page, and the deployment has its own. `on_undelivered` is called once, with how many, when none was. The HTTP clients' own lines lose the bot token, whole or cut, and
+    the next is sent. The companies share a page, and the deployment has its own. `on_undelivered` is called once, with how many, when none was, and never for one that was held. The HTTP clients' own lines lose the bot token, whole or cut, and
     a line that cannot be rewritten is replaced.
   - `AvailabilityMonitor` turns readings into incidents, each told once with its recovery, over rows the
     host stores: a restart adopts what is open. Every source, read and notice has its own time, and what a

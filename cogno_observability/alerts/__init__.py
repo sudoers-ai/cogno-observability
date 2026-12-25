@@ -17,6 +17,7 @@ from cogno_observability.alerts.availability import (AvailabilityMonitor, Counte
 from cogno_observability.alerts.conditions import (Alert, AlertDelivery, AlertFrame, Alerts, AlertSink,
                                                    AlertTexts, AuditAlertSink, Condition,
                                                    LoggingAlertSink, build_transport, raise_if_wired)
+from cogno_observability.alerts.grouped import HELD
 from cogno_observability.alerts.ledger import Ledger
 from cogno_observability.alerts.operator import (ConditionDelivery, TenantDirectory,
                                                  TenantOperatorDelivery)
@@ -26,7 +27,7 @@ from cogno_observability.alerts.telegram import TelegramAlertDelivery, configure
 
 __all__ = ["Alert", "AlertDelivery", "AlertFrame", "AlertSink", "AlertTexts", "Alerts",
            "AuditAlertSink", "AvailabilityMonitor", "Condition", "ConditionDelivery", "CountedNotice",
-           "Ledger", "LoggingAlertSink", "NoticeFrame", "NoticeTexts", "Reading", "Target",
+           "HELD", "Ledger", "LoggingAlertSink", "NoticeFrame", "NoticeTexts", "Reading", "Target",
            "TelegramAlertDelivery", "TenantDirectory", "TenantOperatorDelivery", "build_transport",
            "configured_transport", "declare", "install_token_redaction", "mask_tokens",
            "raise_if_wired", "run_forever"]

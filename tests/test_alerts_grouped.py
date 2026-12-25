@@ -11,7 +11,7 @@ from types import SimpleNamespace as Row
 import pytest
 
 from cogno_observability.alerts import Alerts, TelegramAlertDelivery
-from cogno_observability.alerts.grouped import OneOfMany
+from cogno_observability.alerts.grouped import HELD, OneOfMany
 from alerts_fixtures import BOX, CONDITIONS, TEXTS, TOKEN, Boom, Clock, Door, Hangs, timed
 
 TAKEN = 200
@@ -135,6 +135,25 @@ def test_a_page_of_a_company_does_not_say_that_the_deployment_was_told():
     assert told == [(BOX, 1)]
 
 
+@pytest.mark.parametrize("kind", ["kiln_cold", "somebody_wrote_this"])
+def test_what_a_taken_page_holds_is_not_undelivered(kind):
+    """Fifty companies one after the other: the first page is taken, and 49 are held by it."""
+    carrier = Carrier()
+    assert raised(carrier, 50, at_once=False, kind=kind) == [] and (carrier.took, carrier.asked) == (1, 1)
+
+
+def test_each_failure_is_told_until_a_page_is_taken_and_no_held_one_after_it():
+    carrier = Carrier(503, 503)
+    assert raised(carrier, 50, at_once=False) == [1, 1] and (carrier.took, carrier.asked) == (1, 3)
+
+
+async def test_held_is_neither_taken_nor_lost():
+    one = pager(Carrier(TAKEN, 503))
+    answers = [await one.deliver(Row(kind=kind, tenant_id="t1")) for kind in ("kiln_cold", "kiln_cold", "van_lost")]
+    assert answers[0] is True and answers[1] is HELD and answers[2] is False
+    assert not HELD and HELD == False and repr(HELD) == "HELD" and one.suppressed == 1          # noqa: E712
+
+
 def test_a_page_that_hangs_costs_its_own_time_and_the_next_is_sent(caplog):
     carrier = Carrier("hang")
     assert raised(carrier, 50, at_once=True, within_s=10) == [] and (carrier.took, carrier.asked) == (1, 2)
@@ -204,7 +223,7 @@ async def test_a_key_is_its_own_and_what_is_over_is_not_kept():
     assert [await group.send(k, Door()) for k in ("a", "b", "a")] == [True, True, False]
     assert await group.send("c", Door(False)) is False and set(group._lines) == {"a", "b"}
     clock.at = 1059.9
-    assert await group.send("a", Door()) is False
+    assert await group.send("a", Door()) is HELD
     clock.at = 1060
     assert await group.send("a", Door()) is True and set(group._lines) == {"a"}
     with pytest.raises(Boom):

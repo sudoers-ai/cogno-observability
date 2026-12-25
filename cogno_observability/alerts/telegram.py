@@ -104,10 +104,10 @@ class TelegramAlertDelivery:
         except Exception:  # noqa: BLE001 — see the class docstring
             return ""
 
-    async def deliver(self, alert: Alert) -> bool:
-        """Was it accepted by the carrier? ``False`` covers three facts the caller does not need apart:
-        the throttle held it, the carrier refused it, the call failed. Telling them apart would invite a
-        retry in the one case where retrying is wrong."""
+    async def deliver(self, alert: Alert) -> int:
+        """Was it accepted by the carrier? ``False`` is a page the carrier refused, or a call that failed.
+        :data:`~cogno_observability.alerts.grouped.HELD`, which is false too, is one that another page had
+        said: it is not lost, and there is nothing to send again."""
         try:
             return await self._pages.send(self._texts.group_of(alert), lambda: self._page(alert))
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage

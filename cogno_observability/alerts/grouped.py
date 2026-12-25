@@ -12,7 +12,20 @@ import time
 from collections import deque
 from typing import Any, Awaitable, Callable, Deque, Dict, Hashable, Optional
 
-__all__ = ["OneOfMany"]
+__all__ = ["HELD", "Held", "OneOfMany"]
+
+
+class Held(int):
+    """The answer about a message that was not sent because another had said it: neither taken nor lost. It
+    equals ``False``, so a caller that only asks whether this one left need not know it."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "HELD"
+
+
+HELD = Held(0)
 
 
 class _Line:
@@ -44,16 +57,16 @@ class OneOfMany:
         """Is a message of ``line`` on its way, or taken less than ``hold_s`` ago?"""
         return line.taken_at is None or self._now() - line.taken_at < self._hold_s
 
-    async def send(self, key: Hashable, message: "Callable[[], Awaitable[Any]]") -> bool:
-        """Did ``message()`` answer ``True`` itself? ``False`` too for one that was held, and what it raises
-        is raised."""
+    async def send(self, key: Hashable, message: "Callable[[], Awaitable[Any]]") -> int:
+        """Did ``message()`` answer ``True`` itself? :data:`HELD` for one that another had said, and what it
+        raises is raised."""
         line = self._lines.get(key)
         if line is None or not self._holds(line):
             self._lines = {k: other for k, other in self._lines.items() if self._holds(other)}
             line = self._lines[key] = _Line()
         elif line.taken_at is not None or not await self._turn(key, line):
             self.held += 1
-            return False
+            return HELD
         taken = False
         try:
             taken = await message() is True
