@@ -60,3 +60,14 @@ two of them may read a fixed text when they cannot be rewritten: `HTTP client li
 an exception's message; an identifier goes as a digest. A rewritten line keeps what the host asked to
 keep and a path segment no row names. `tests/test_access_log.py`,
 `tests/test_events.py` and `tests/test_prompt_capture.py` measure it on the records themselves.
+
+## What the turn audit writes
+
+It reads, so it writes one line, and only when the host's read of the rows failed.
+
+| Logger | Event | Level |
+|---|---|---|
+| `cogno_observability.turn_audit.pairing` | `pair_witness_unavailable`: the order the rows were written in could not be read; the error's CLASS | WARNING |
+
+`tests/test_logging_catalogue.py` reads the tables of this file and the package's own source, and
+compares them in both directions.
