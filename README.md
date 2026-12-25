@@ -101,6 +101,7 @@ its database, how it hashes an id) is a parameter.
 | Module | What it is |
 |---|---|
 | `turn_graph` | a recorded turn checked against itself: the calls its decisions oblige against the calls its cost shows ([`docs/TURN_GRAPH.md`](docs/TURN_GRAPH.md)) |
+| `audit` | the audit trail: the event, the store port (`AuditStore`), an in-memory store, and `detail_without` for a reader that must not repeat some fields. The verbs a product audits stay with it |
 
 ## Multi-worker
 
