@@ -12,6 +12,7 @@ import gc
 import logging
 import pathlib
 import re
+import traceback
 import warnings
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -159,10 +160,43 @@ def test_a_foreign_scope_gets_nothing_back_under_a_shared_session_id():
     assert "prompt_context_prev" not in _capture(keep, flagged=True, session="shared", scope=SC_A)
 
 
-def test_a_section_with_no_owner_is_refused_and_a_blank_scope_is_no_wildcard():
+@pytest.mark.parametrize("blank", ["", None])
+def test_two_owners_in_one_session_and_the_blank_one_clears_and_never_inherits(blank):
+    """One session id, two contacts, and the second turn does not know whose it is. Neither the text
+    of the first may reach that turn, nor the text of that turn the first contact's next trace."""
     keep = PromptKeep()
-    keep.remember("s", 1, "a section")
-    assert keep.previous("s", SC_A) is None and keep.previous("s", "") is None
+    theirs = PROMPT.replace(WORDS, "Quimbo collects lighthouses")
+    _capture(keep, flagged=False, session="shared", scope=SC_A)
+    unknown = _capture(keep, flagged=True, session="shared", turn=2, scope=blank,
+                       ctx=_ctx(flagged=True, prompt=theirs))
+    assert "Quimbo" in unknown["prompt_context"] and "prompt_context_prev" not in unknown
+    assert keep.previous("shared", SC_A) is None and keep.previous("shared", blank) is None
+    back = _capture(keep, flagged=True, session="shared", turn=3, scope=SC_A)
+    assert "prompt_context_prev" not in back and "Quimbo" not in repr(back)
+    assert set(keep._by_session) == set(keep._scope_of) == {"shared"}
+    # the pair: with the owner said on both turns, the neighbour is there
+    assert _capture(keep, flagged=True, session="shared", turn=4,
+                    scope=SC_A)["prompt_context_prev"]["turn_n"] == 3
+
+
+def test_every_owner_in_turn_leaves_only_its_own_section():
+    keep = PromptKeep()
+    for turn, scope in enumerate((SC_A, SC_B, "", SC_B, SC_A), start=1):
+        keep.remember("shared", turn, f"section {turn}", scope=scope)
+        others = {SC_A, SC_B} - {scope}
+        assert all(keep.previous("shared", o) is None for o in others)
+        assert keep.previous("shared", scope) == ((turn, f"section {turn}") if scope else None)
+
+
+def test_the_owner_is_a_required_argument_everywhere():
+    keep = PromptKeep()
+    with pytest.raises(TypeError, match="scope"):
+        keep.remember("s", 1, "a section")                 # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="scope"):
+        keep.previous("s")                                 # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="scope"):
+        capture(_ctx(flagged=True), keep=keep, session_id="s", turn_n=1,  # type: ignore[call-arg]
+                voice_block=voice_block, detector=detector)
     assert keep.previous("unknown", SC_A) is None
 
 
@@ -181,8 +215,7 @@ def test_an_erasure_reaches_every_session_of_the_scope_and_no_other():
     assert keep.forget_scope(SC_A) == 2 and keep.forget_scope(SC_A) == 0
     assert keep.previous("a1", SC_A) is None and keep.previous("b1", SC_B) == (1, "a section")
     assert (keep.forget("b1"), keep.forget("b1")) == (1, 0)
-    keep.remember("b1", 2, "another section")              # forgotten means the owner too
-    assert keep.previous("b1", SC_B) is None
+    assert keep._scope_of == {}                            # forgotten means the owner too
 
 
 def test_the_keep_is_bounded_by_use_and_so_is_its_index():
@@ -279,6 +312,44 @@ async def test_consecutive_failures_become_an_error_and_one_good_pass_resets_the
         "PermissionError"] * 4
 
 
+async def test_a_callback_that_raises_ends_neither_the_loop_nor_the_count(caplog, capsys):
+    """Both calls: after a pass that went well and after one that failed on an error QUOTING the row.
+    The loop runs to the last pass, and the only text of either error that gets out is its class."""
+    quoting = ValueError(f"invalid input syntax: {WORDS}")
+    seen: "list[object]" = []
+
+    def broken(error):
+        seen.append(error)
+        raise RuntimeError(f"the health check died on {error}") from error
+    with caplog.at_level(logging.DEBUG):
+        await _run(_sweep(0, quoting, quoting, 0, quoting), 5, on_tick=broken)
+    assert seen == [None, quoting, quoting, None, quoting]
+    lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    tick = "event=prompt_capture_tick_failed error=RuntimeError"
+    failed = "event=prompt_capture_sweep_failed error=ValueError consecutive={} threshold=3".format
+    assert lines == [tick, failed(1), tick, failed(2), tick, tick, failed(1), tick]
+    assert WORDS not in _said(caplog.records) + "".join(capsys.readouterr())
+
+
+async def test_what_ends_the_loop_from_the_callback_does_not_carry_the_passs_error():
+    """A ``BaseException`` (a shutdown) does go through; the report of it must not quote the row."""
+    def leaving(error):
+        raise KeyboardInterrupt
+    try:
+        await sweep_forever(_Conn, _sweep(ValueError(WORDS)), sleep=_passes(9), on_tick=leaving)
+    except KeyboardInterrupt as exc:
+        report = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    assert "KeyboardInterrupt" in report and WORDS not in report
+
+
+async def test_a_result_that_is_no_count_is_a_failed_pass_and_is_not_printed(caplog, capsys):
+    with caplog.at_level(logging.DEBUG):
+        await _run(_sweep(WORDS, None, 2), 3)
+    assert [r.getMessage().split(" ")[0] for r in caplog.records][1:] == [
+        "event=prompt_capture_sweep_failed", "event=prompt_capture_swept"]
+    assert WORDS not in _said(caplog.records) + "".join(capsys.readouterr())
+
+
 async def test_a_connection_that_does_not_open_is_a_failed_pass_too(caplog):
     opened = {"n": 0}
 
@@ -365,7 +436,7 @@ def test_no_log_call_of_the_module_names_a_value_that_could_carry_the_section():
              and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
              and n.func.value.id == "log"]
     given = {ast.unparse(a) for c in calls for a in c.args if not isinstance(a, ast.Constant)}
-    assert len(calls) == 3 and all(not c.keywords for c in calls)
+    assert len(calls) == 4 and all(not c.keywords for c in calls)
     assert given == {"interval_s", "ttl.days", "removed", "level", "error_class(exc)", "failures",
                      "SWEEP_FAILURES_BEFORE_ERROR"}
 
@@ -377,7 +448,7 @@ def test_the_cores_own_detector_and_section_fit_the_two_parameters():
     stage = pytest.importorskip("cogno_anima.stages.superego").SuperegoStage
     header = next(line for line, slug in stage._VOICE_BLOCKS if slug == PC.CONTEXT_BLOCK)
     got = capture(_ctx(flagged=True, prompt=f"{header}\n{WORDS}, write to z@example.com"),
-                  keep=None, session_id="s", turn_n=1, now=T0,
+                  keep=None, session_id="s", turn_n=1, scope=SC_A, now=T0,
                   voice_block=stage.voice_prompt_block,
                   detector=lambda: detect.default_detector()._patterns)
     assert got["prompt_context"].startswith(header) and WORDS in got["prompt_context"]

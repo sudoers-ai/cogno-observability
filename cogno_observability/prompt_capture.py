@@ -106,6 +106,9 @@ class PromptKeep:
     session belongs to. An erasure request is about every copy, and an in-process cache is a copy: a
     host's delete path calls :meth:`forget_scope`. "Transient" is not an answer, because a process
     can live for weeks and the section survives in it until other sessions push it out.
+
+    **A kept section always has an owner, and it is the owner of the turn it came from.** ``scope`` is
+    a required argument of every method that reads or writes one, and an empty scope keeps nothing.
     """
 
     def __init__(self, max_sessions: int = KEEP_MAX) -> None:
@@ -113,15 +116,22 @@ class PromptKeep:
         self._scope_of: "dict[str, str]" = {}
         self._max = max_sessions
 
-    def remember(self, session_id: str, turn_n: int, block: str, *, scope: str = "") -> None:
-        """Keep ``block`` as the session's last section. Pass ``scope`` always: a section kept without
-        one, under a session that already had an owner, stays under that owner."""
-        if not session_id or not block:
+    def remember(self, session_id: str, turn_n: int, block: str, *, scope: str) -> None:
+        """Keep ``block`` as the session's last section, owned by ``scope``.
+
+        An empty ``scope`` clears the session instead: the section and the owner that were there go,
+        and nothing takes their place, because a section with no owner could neither be returned nor
+        be reached by an erasure."""
+        if not session_id:
+            return
+        if not scope:
+            self.forget(session_id)
+            return
+        if not block:
             return
         self._by_session[session_id] = (turn_n, block)
         self._by_session.move_to_end(session_id)
-        if scope:
-            self._scope_of[session_id] = scope
+        self._scope_of[session_id] = scope
         while len(self._by_session) > self._max:
             evicted, _ = self._by_session.popitem(last=False)
             self._scope_of.pop(evicted, None)
@@ -133,12 +143,12 @@ class PromptKeep:
         (a public chat widget sends its own), so two contacts can share one, and a bare lookup would
         hand one contact's words to the other and let them be persisted under the wrong scope.
 
-        **An unknown scope on EITHER side refuses.** A section remembered without one has no owner
-        recorded, and a caller with a blank one has no owner to prove. Losing a comparison is a cost;
-        handing one contact's words to another is a breach, and only one of the two is recoverable.
+        **An empty scope refuses**: a caller with a blank one has no owner to prove. Losing a
+        comparison is a cost; handing one contact's words to another is a breach, and only one of the
+        two is recoverable.
         """
         kept = self._by_session.get(session_id)
-        if kept is None or self._scope_of.get(session_id) != scope:
+        if kept is None or not scope or self._scope_of.get(session_id) != scope:
             return None
         return kept
 
@@ -151,17 +161,16 @@ class PromptKeep:
         """Drop every kept section belonging to ``scope``: the erasure entry point.
 
         By SCOPE and not by session, because the path that deletes a contact knows the contact and
-        never the session ids. A section remembered without a scope is not reachable here and ages out
-        on the bound."""
+        never the session ids. Every kept section has a scope, so none is out of its reach."""
         if not scope:
             return 0
         doomed = [sid for sid, sc in self._scope_of.items() if sc == scope]
         return sum(self.forget(sid) for sid in doomed)
 
 
-def capture(ctx: Any, *, keep: "Optional[PromptKeep]", session_id: str, turn_n: int,
+def capture(ctx: Any, *, keep: "Optional[PromptKeep]", session_id: str, turn_n: int, scope: str,
             voice_block: "Callable[[str, str], str]",
-            detector: "Callable[[], Iterable[PiiPattern]]", scope: str = "",
+            detector: "Callable[[], Iterable[PiiPattern]]",
             now: "Optional[datetime]" = None, flag: str = ENVELOPE_FLAG,
             ttl: timedelta = CAPTURE_TTL) -> "dict[str, Any]":
     """What to merge into the ``superego`` block of this turn's trace.
@@ -175,9 +184,9 @@ def capture(ctx: Any, *, keep: "Optional[PromptKeep]", session_id: str, turn_n: 
     and never copied here. ``detector`` is :func:`redact_for_storage`'s, and there is no way to
     capture without it.
 
-    ``scope`` is what lets :meth:`PromptKeep.forget_scope` find what this session left in memory, and
-    what the neighbour is checked against. A section remembered without one is out of an erasure's
-    reach AND can never be returned as a neighbour, so a host always passes it.
+    ``scope`` is the owner of the turn, and it is required: it is what the neighbour is checked
+    against and what lets :meth:`PromptKeep.forget_scope` find what this session left in memory. An
+    empty one (a turn whose contact is not known) gets no neighbour, and its turn leaves none behind.
     """
     sup = getattr(ctx, "superego_result", None)
     if sup is None:
@@ -217,6 +226,16 @@ SWEEP_INTERVAL_S = 3600.0
 SWEEP_FAILURES_BEFORE_ERROR = 3
 
 
+def _tell(on_tick: "Callable[[Optional[BaseException]], None]",
+          failure: "Optional[BaseException]") -> None:
+    """Hand one pass's outcome to the host's callback. What the callback raises ends here, as a line
+    with its class: a health check that breaks must not take the retention down with it."""
+    try:
+        on_tick(failure)
+    except Exception as exc:  # noqa: BLE001 — see docstring
+        log.warning("event=prompt_capture_tick_failed error=%s", error_class(exc))
+
+
 async def sweep_forever(open_conn: "Callable[[], Any]",
                         sweep: "Callable[[Any], Awaitable[int]]", *,
                         interval_s: float = SWEEP_INTERVAL_S,
@@ -241,7 +260,10 @@ async def sweep_forever(open_conn: "Callable[[], Any]",
 
     ``on_tick(error)`` is told how each pass ended (``None`` = well), so a health check can tell a
     sweep that works from one that fails on every pass. It receives the exception itself, whose
-    message may quote a row: the class is what a host may write.
+    message may quote a row: the class is what a host may write. A callback that raises ends neither
+    the loop nor the count of the passes: it is one WARNING line (``prompt_capture_tick_failed``), with
+    the class of what it raised. It is called outside the handling of the pass's own error, so nothing
+    it raises carries that error as its context.
 
     ``TypeError`` before the start line when ``open_conn()`` is not an async context manager: that is a
     wiring error, it never heals, and retrying it hourly behind a warning would hide it.
@@ -263,21 +285,24 @@ async def sweep_forever(open_conn: "Callable[[], Any]",
     _sleep = sleep or asyncio.sleep
     failures = 0
     while True:
+        failure: "Optional[BaseException]" = None
         try:
             async with open_conn() as conn:
-                removed = await sweep(conn)
+                # `int` inside the guard: a result that is no count is a failed pass, and never an
+                # argument the log handler prints because it could not format it.
+                removed = int(await sweep(conn) or 0)
             if removed:
                 log.info("event=prompt_capture_swept rows=%d", removed)
             failures = 0       # here and not in a `finally`: the counter means CONSECUTIVE
-            if on_tick is not None:
-                on_tick(None)
         except Exception as exc:  # noqa: BLE001 — retention must not take the process down
             failures += 1
-            if on_tick is not None:
-                on_tick(exc)
+            failure = exc
             # ONE event name at two levels: a second name for the serious case is how the documented
             # event ends up on the path that never carries the outage.
             level = logging.ERROR if failures >= SWEEP_FAILURES_BEFORE_ERROR else logging.WARNING
             log.log(level, "event=prompt_capture_sweep_failed error=%s consecutive=%d threshold=%d",
                     error_class(exc), failures, SWEEP_FAILURES_BEFORE_ERROR)
+        if on_tick is not None:
+            _tell(on_tick, failure)
+        failure = None         # it may quote a row: not kept alive until the next pass
         await _sleep(interval_s)
