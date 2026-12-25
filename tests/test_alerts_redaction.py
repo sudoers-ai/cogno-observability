@@ -289,6 +289,7 @@ async def test_the_object_shows_neither_its_token_nor_its_chat(written):
 
 
 def test_an_alert_never_holds_one():
-    alert = Alert("kiln_cold", f"for url {URL}\nnext", f"t {TOKEN}")
-    assert clean(repr(alert)) and "\n" not in alert.detail and clean(alert.tenant_id)
+    for verbatim in (False, True):
+        alert = Alert("kiln_cold", f"for url {URL}\nnext", "t1", verbatim_detail=verbatim)
+        assert clean(repr(alert)) and "\n" not in alert.detail
     assert clean(Alert(f"/bot{TOKEN}/x").kind)

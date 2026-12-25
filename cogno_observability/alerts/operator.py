@@ -8,7 +8,7 @@ Two deliveries, both :class:`~cogno_observability.alerts.conditions.AlertDeliver
 
 **Who is told.** An alert about a company goes to that company's operator, and to nobody when it named
 none: paging whichever employee sorts first is a recipient nobody chose. An alert about the DEPLOYMENT
-goes to the platform's operator. ``broadcast_deployment_alerts=True`` sends it to the operator of every
+goes to the platform's operator. One about nobody (an empty id) is refused and said. ``broadcast_deployment_alerts=True`` sends it to the operator of every
 tenant instead: each customer then learns of a state of the machine, which is right only where every
 tenant belongs to one house.
 
@@ -25,7 +25,7 @@ from typing import Any, Awaitable, Callable, Collection, List, Optional, Tuple
 from cogno_observability.access_log import Digest
 from cogno_observability.alerts.bounded import attempt
 from cogno_observability.alerts.conditions import (Alert, AlertDelivery, AlertTexts, positive_seconds,
-                                                   shown)
+                                                   reserved_id, shown)
 from cogno_observability.alerts.ledger import instant, slot_of, utc
 from cogno_observability.alerts.redaction import clean_value
 from cogno_observability.audit import AuditEvent
@@ -50,10 +50,8 @@ class TenantDirectory:
 
     def __init__(self, store: Any, *, deployment_id: str, operator_of: "Callable[[Any], str]",
                  language_of: "Callable[[Any], str]", name_of: "Callable[[Any], str]") -> None:
-        if not deployment_id:
-            raise ValueError("deployment_id: the id an alert about the deployment is filed under")
         self._store = store
-        self.deployment_id = deployment_id
+        self.deployment_id = reserved_id(deployment_id)
         self._operator_of, self._language_of, self._name_of = operator_of, language_of, name_of
 
     def is_tenant(self, tenant_id: str) -> bool:
@@ -92,6 +90,14 @@ class TenantDirectory:
             return "", ""
 
 
+def _about_nobody(texts: AlertTexts, alert: Alert) -> bool:
+    """Has this alert no company? It is then said, and told to no one."""
+    if alert.tenant_id.strip():
+        return False
+    log.warning("event=ops_alert_refused kind=%s reason=no_company", texts.kind_of(alert))
+    return True
+
+
 class TenantOperatorDelivery:
     """Send an alert to the operator(s) named for it, through ``send(tenant, operator, text)``.
 
@@ -117,6 +123,8 @@ class TenantOperatorDelivery:
     async def deliver(self, alert: Alert) -> bool:
         """Did the door take it for AT LEAST one operator? Never raises."""
         try:
+            if _about_nobody(self._texts, alert):
+                return False
             outcomes = await asyncio.gather(*(self._one(alert, tenant, operator)
                                               for tenant, operator in await self._recipients(alert)))
             return DELIVERED in outcomes
@@ -209,6 +217,8 @@ class ConditionDelivery:
     async def deliver(self, alert: Alert) -> bool:
         """Did the door take it? Never raises."""
         try:
+            if _about_nobody(self._texts, alert):
+                return False
             tenant = alert.tenant_id.strip()
             of_the_deployment = self._texts.of_the_deployment(alert)
             if of_the_deployment:

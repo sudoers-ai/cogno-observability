@@ -32,7 +32,7 @@ from typing import AbstractSet, Any, Collection, FrozenSet, Iterable, List, Mapp
 from cogno_observability.access_log import HTTP_CLIENT_LINE_UNREADABLE, HTTP_CLIENT_LOGGERS
 
 __all__ = ["CLIENT_LOGGERS", "COMPRESSED_HEADER_LOGGERS", "MASK", "Secret", "TokenRedaction",
-           "UNDECLARED", "clean_value", "declared_name", "declared_words", "evidence",
+           "UNDECLARED", "clean_value", "declared_name", "declared_words", "evidence", "flat",
            "install_token_redaction", "mask_tokens", "one_line", "redact", "token_forms"]
 
 #: What stands where a token was. A marker and not an empty string: a reader can tell a redaction from
@@ -129,10 +129,14 @@ def mask_tokens(text: Any) -> str:
     return _BARE.sub(MASK, _IN_A_PATH.sub("/bot" + MASK, out))
 
 
+def flat(text: str) -> str:
+    """``text`` without a control character: a value cannot begin a line of its own in a log."""
+    return _CONTROL.sub(" ", text)
+
+
 def one_line(text: Any) -> str:
-    """``text`` without a token and without a control character: a value cannot begin a line of its own
-    in a log."""
-    return _CONTROL.sub(" ", mask_tokens(text))
+    """``text`` without a token, and :func:`flat`."""
+    return flat(mask_tokens(text))
 
 
 def clean_value(value: Any) -> str:

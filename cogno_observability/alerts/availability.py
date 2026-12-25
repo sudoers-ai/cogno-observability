@@ -454,8 +454,8 @@ class CountedNotice:
     Called with ``(tenant_id, {error: count})``. ``error_name`` names each error, and ``words`` is every
     name it may give: any other is counted as ``undeclared``, so the text of an error never travels. A
     count that is not a positive whole number is dropped. The signal's key is
-    ``<prefix><kind>#<slot>``. Returns the delivery's outcome, ``""`` when there was nothing to say.
-    Never raises."""
+    ``<prefix><kind>#<slot>``. Returns the delivery's outcome, ``""`` when there was nothing to say or
+    no company to say it to, and the second is a line. Never raises."""
 
     def __init__(self, kind: str, *, delivery: Any, render: "Callable[[str, str, Any], str]",
                  error_name: "Callable[[Any], str]", slot_s: float,
@@ -482,7 +482,10 @@ class CountedNotice:
     async def __call__(self, tenant_id: str, errors: "Mapping[str, int]") -> str:
         try:
             tenant, counted = str(tenant_id or "").strip(), self.counted(errors)
-            if not tenant or not counted:
+            if not counted:
+                return ""
+            if not tenant:
+                log.warning("event=counted_notice_refused kind=%s reason=no_company", self._kind)
                 return ""
             now, total = utc(self._now()), sum(counted.values())
             signal = {"counter": f"{self._prefix}{self._kind}#{slot_of(now, self._slot_s)}",

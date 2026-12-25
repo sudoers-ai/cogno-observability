@@ -39,6 +39,11 @@ A client the host builds on another library logs under another name: call
 
 ## What is told, and to whom
 
+* **An alert is about one company, or about the deployment under the id the host reserved for it**
+  (`deployment_id`, readable as `alerts.deployment_id`). An empty or blank id is refused, with a line: read
+  as the deployment, it would reach people that company never named.
+* An id is written as it was given, in the row and to the store. It is not a secret, and it is not masked
+  even when it looks like a token: two companies must not become one.
 * An alert about a company goes to the operator that company named, and to nobody when it named none.
 * An alert about the deployment goes to the platform's operator. `broadcast_deployment_alerts=True` sends
   it to every tenant's operator: each customer then learns of a state of the machine.

@@ -10,6 +10,10 @@ handler.
 **The conditions are the deployment's.** A table of :class:`Condition` is passed in: what happened,
 who has to act, and in which languages. An alert whose remedy nobody wrote down is a notification.
 
+**An alert is about somebody.** ``tenant_id`` is one company, or the id the deployment reserved for
+itself (``deployment_id``). An empty or blank one is a caller that does not know, and it is refused and
+said: read as the deployment, it would reach people that company never named.
+
 **The dedupe is a latch**, keyed by ``(kind, tenant)``: a wedged provider fails every turn, and one
 tenant's dead channel must not silence another's. It is local to the process. What it swallows is
 counted (:attr:`Alerts.suppressed`).
@@ -37,13 +41,14 @@ from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequ
 
 from cogno_observability.access_log import Digest
 from cogno_observability.alerts.bounded import attempt
-from cogno_observability.alerts.redaction import declared_name, declared_words, evidence, one_line
+from cogno_observability.alerts.redaction import (declared_name, declared_words, evidence, flat,
+                                                  one_line)
 from cogno_observability.audit import AuditEvent
 from cogno_observability.exc_log import error_class
 
 __all__ = ["Alert", "AlertDelivery", "AlertFrame", "AlertSink", "AlertTexts", "Alerts",
            "AuditAlertSink", "Condition", "LoggingAlertSink", "build_transport", "fill", "kind_name",
-           "pick", "positive_seconds", "raise_if_wired", "shown"]
+           "pick", "positive_seconds", "raise_if_wired", "reserved_id", "shown"]
 
 log = logging.getLogger(__name__)
 
@@ -67,12 +72,21 @@ def positive_seconds(name: str, value: Any) -> float:
     return float(value)
 
 
+def reserved_id(deployment_id: Any) -> str:
+    """The id an alert about the deployment itself is filed under. A blank one is refused: every alert
+    without a company would then be the deployment's."""
+    found = str(deployment_id or "").strip()
+    if not found:
+        raise ValueError("deployment_id: the id an alert about the deployment is filed under")
+    return found
+
+
 def shown(digest: "Optional[Digest]", value: str) -> str:
     """An identifier as a log line may carry it: the digest the host passes, ``-`` without one."""
     if digest is None or not value:
         return "-"
     try:
-        return str(digest(value))
+        return flat(str(digest(value)))
     except Exception:  # noqa: BLE001 — a log field is never the reason an alert dies
         return "-"
 
@@ -128,8 +142,9 @@ class Condition:
 
 @dataclass(frozen=True)
 class Alert:
-    """One raised alert. ``tenant_id`` is the company it is about, or the deployment's own id. No field
-    keeps a bot token or a control character, whoever builds it.
+    """One raised alert. ``tenant_id`` is the company it is about, or the deployment's own id, exactly as
+    it was given: an id is not a secret, and one changed because it looks like a token would be another
+    company's. Neither of the two other texts keeps a bot token or a control character, whoever builds it.
 
     ``detail`` keeps whole numbers and ``words``, the vocabulary of the condition;
     ``verbatim_detail=True`` is DANGEROUS and keeps any text (see the module)."""
@@ -144,8 +159,9 @@ class Alert:
     def __post_init__(self, words: "Collection[str]", verbatim_detail: bool) -> None:
         if verbatim_detail is not True:
             object.__setattr__(self, "detail", evidence(self.detail, declared_words(words)))
-        for name in ("kind", "detail", "tenant_id"):
+        for name in ("kind", "detail"):
             object.__setattr__(self, name, one_line(getattr(self, name)))
+        object.__setattr__(self, "tenant_id", str(self.tenant_id or ""))
 
 
 @dataclass(frozen=True)
@@ -170,20 +186,18 @@ class AlertTexts:
     def __init__(self, conditions: "Mapping[str, Condition]", *, deployment_id: str,
                  frames: "Optional[Mapping[str, AlertFrame]]" = None, default_language: str = "en",
                  max_chars: int = 4096) -> None:
-        if not deployment_id:
-            raise ValueError("deployment_id: the id an alert about the deployment is filed under")
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
             raise ValueError("max_chars: a whole number of at least 1")
         self.conditions = dict(conditions)
-        self.deployment_id = deployment_id
+        self.deployment_id = reserved_id(deployment_id)
         self.default_language = default_language
         self.max_chars = max_chars
         self._frames = dict(frames or {"en": AlertFrame()})
 
     def of_the_deployment(self, alert: Alert) -> bool:
-        """Is this alert about the deployment, and not about one company?"""
+        """Is this alert about the deployment, and not about one company? Only its own id says so."""
         tenant = alert.tenant_id.strip()
-        return not tenant or tenant == self.deployment_id
+        return tenant == self.deployment_id
 
     def kind_of(self, alert: Any) -> str:
         """The kind of ``alert`` as a line, a row or a key may carry it: a declared one, or a digest.
@@ -250,6 +264,8 @@ class AuditAlertSink:
         self._audit, self._actor, self._prefix = audit, actor, prefix
 
     async def record(self, alert: Alert) -> None:
+        if not alert.tenant_id.strip():
+            raise ValueError("an alert about nobody is not filed")
         await self._audit.record(AuditEvent(
             tenant_id=alert.tenant_id, action=f"{self._prefix}{alert.kind}", actor=self._actor,
             target=alert.kind, detail=alert.detail, created_at=alert.created_at))
@@ -281,10 +297,9 @@ class Alerts:
                  on_undelivered: "Optional[Callable[[Alert], None]]" = None,
                  now: "Optional[Callable[[], float]]" = None, verbatim_detail: bool = False,
                  within_s: float = 10.0) -> None:
-        if not deployment_id:
-            raise ValueError("deployment_id: the id an alert about the deployment is filed under")
         self._conditions = conditions
-        self.deployment_id = deployment_id
+        #: What a caller passes as ``tenant_id`` for a condition of the deployment itself.
+        self.deployment_id = reserved_id(deployment_id)
         self._cooldown = positive_seconds("cooldown_s", cooldown_s)
         self._each_s = positive_seconds("within_s", within_s) / 2
         self._sinks = tuple(sinks)
@@ -304,16 +319,21 @@ class Alerts:
         """Was ``kind`` RAISED? ``False`` is "inside the cooldown". Never raises.
 
         ``tenant_id`` is required: an alert is about one company or about the deployment, and the caller
-        says which. An empty id is the deployment. ``detail`` keeps whole numbers and the condition's
+        says which. An empty or blank one is REFUSED, with a line: nothing is written or sent under
+        nobody's name. ``detail`` keeps whole numbers and the condition's
         own words. A kind no table declares is raised all the same, under a digest of its name, and
         said: losing the signal is the failure this exists to remove."""
         try:
             condition = self._conditions.get(kind)
-            name = declared_name(kind, self._conditions)
+            name, tenant = declared_name(kind, self._conditions), str(tenant_id or "").strip()
+            if not tenant:
+                log.warning("event=ops_alert_refused kind=%s reason=no_company — an alert is about one "
+                            "company, or about the deployment under its own id", name)
+                return False
             if condition is None:
                 log.warning("event=ops_alert_undeclared kind=%s — raised, but no table declares it",
                             name)
-            alert = Alert(kind=name, detail=detail, tenant_id=tenant_id or self.deployment_id,
+            alert = Alert(kind=name, detail=detail, tenant_id=tenant,
                           words=condition.words if condition is not None else (),
                           verbatim_detail=self._verbatim)
             key = (alert.kind, alert.tenant_id)

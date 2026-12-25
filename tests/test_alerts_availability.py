@@ -580,9 +580,13 @@ async def test_a_count_by_error_class():
 
 async def test_nothing_to_say_is_not_said(caplog):
     one = OneDelivery(Boom())
-    for tenant, errors in (("", {"Timeout": 1}), (None, {"Timeout": 1}), ("t1", {}), ("t1", None),
-                           ("t1", {"Timeout": 0})):
+    for tenant, errors in (("", {}), ("t1", {}), ("t1", None), ("t1", {"Timeout": 0})):
         assert await counted(one)(tenant, errors) == ""
+    assert caplog.records == []
+    for nobody in ("", None, " "):
+        assert await counted(one)(nobody, {"Timeout": 1}) == ""
+    assert lines(caplog) == ["event=counted_notice_refused kind=jobs_dropped reason=no_company"] * 3
+    caplog.clear()
     assert await counted(one)("t1", {"Timeout": 1}) == UNRECORDED
     assert lines(caplog) == ["event=counted_notice_failed kind=jobs_dropped error=Boom"]
     with pytest.raises(ValueError):

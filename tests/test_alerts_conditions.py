@@ -62,9 +62,12 @@ def test_a_kind_and_a_wait():
      "Poterie · cette entreprise\nLe four est froid.\n→ Rallumez-le."),
     (Alert("kiln_cold", tenant_id=BOX), "de", "Clay & Co",
      "Pottery · the platform\nThe kiln went cold.\n→ Light it again."),
-    (Alert("van_lost"), "fr", "", "Poterie · la plateforme\nThe van does not answer.\n→ Call the driver."),
+    (Alert("van_lost", tenant_id=f" {BOX} "), "fr", "",
+     "Poterie · la plateforme\nThe van does not answer.\n→ Call the driver."),
+    (Alert("van_lost"), "en", "",
+     "Pottery · this company\nThe van does not answer.\n→ Call the driver."),
     (Alert("other", "n=1", "t1"), "en", "", "Pottery · this company\n(unrecognised condition)")],
-    ids=["named", "unnamed", "deployment", "no-tenant", "unknown"])
+    ids=["named", "unnamed", "deployment", "padded", "nobody", "unknown"])
 def test_what_a_person_reads(alert, language, name, text):
     assert TEXTS.render(alert, language, tenant_name=name) == text
 
@@ -74,12 +77,12 @@ def test_the_message_says_neither_the_id_nor_the_evidence_and_has_an_end():
     assert "tenant-9" not in text and "77" not in text and "kiln_cold" not in text
     assert len(TEXTS.render(Alert("kiln_cold", tenant_id="t"), "en", tenant_name="x" * 900)) == 300
     plain = AlertTexts(CONDITIONS, deployment_id=BOX)
-    assert plain.render(Alert("van_lost")).startswith("ALERT · the platform\n")
+    assert plain.render(Alert("van_lost", tenant_id=BOX)).startswith("ALERT · the platform\n")
     assert len(plain.render(Alert("x", tenant_id="t"), tenant_name="x" * 9000)) == 4096
 
 
 def test_the_texts_need_an_id_for_the_deployment_and_a_length():
-    for settings in ({"deployment_id": ""}, {"deployment_id": BOX, "max_chars": 0},
+    for settings in ({"deployment_id": ""}, {"deployment_id": " "}, {"deployment_id": BOX, "max_chars": 0},
                      {"deployment_id": BOX, "max_chars": True}, {"deployment_id": BOX, "max_chars": 9.5}):
         with pytest.raises(ValueError):
             AlertTexts(CONDITIONS, **settings)
@@ -103,7 +106,7 @@ async def test_once_per_condition_and_company_and_wait():
     assert await twice("kiln_cold", "t1") == [True, False]
     assert await twice("kiln_cold", "t2") == [True, False]
     assert await twice("van_lost", "t1") == [True, False]
-    assert await twice("van_lost", "") == [True, False]
+    assert await twice("van_lost", BOX) == [True, False]
     assert await one.raise_alert("kiln_cold", tenant_id="t1") is False       # and the first one holds
     clock.at = 1059.9
     assert await one.raise_alert("van_lost", tenant_id=BOX) is False
@@ -111,6 +114,28 @@ async def test_once_per_condition_and_company_and_wait():
     clock.at = 1060
     assert await one.raise_alert("van_lost", tenant_id=BOX) is True
     assert len(one._last) == 1                             # what is over is not kept
+
+
+@pytest.mark.parametrize("nobody", ["", " ", "\t\n", None, 0], ids=repr)
+async def test_an_alert_about_nobody_is_refused_and_said(nobody, caplog):
+    sink, pager, operator = Door(), Door(), Door()
+    one = alerts(sinks=(sink,), delivery=pager, armed=lambda: True, operator_delivery=operator)
+    assert await one.raise_alert("kiln_cold", tenant_id=nobody) is False
+    assert await raise_if_wired(one, "kiln_cold", tenant_id=nobody) is False
+    assert sink.given == pager.given == operator.given == [] and one._last == {}
+    assert said(caplog) == ["event=ops_alert_refused kind=kiln_cold reason=no_company"] * 2
+    assert await one.raise_alert("kiln_cold", tenant_id=one.deployment_id) is True
+
+
+async def test_a_company_whose_id_looks_like_a_token_is_not_another_one():
+    store, sink = InMemoryAuditStore(), Door()
+    one = alerts(sinks=(sink, AuditAlertSink(store, actor="watcher")), deployment_id=f" {BOX} ")
+    companies = [f"10020030:{name}-pottery-of-the-north" for name in ("ash", "birch")] + ["c\n1", "c 1"]
+    assert [await one.raise_alert("kiln_cold", tenant_id=c) for c in companies] == [True] * 4
+    assert [alert.tenant_id for (alert,) in sink.given] == companies
+    assert [len(await store.recent(c)) for c in companies] == [1] * 4
+    assert await one.raise_alert("van_lost", tenant_id=BOX) is True
+    assert one.deployment_id == BOX == AlertTexts({}, deployment_id=f"{BOX} ").deployment_id
 
 
 async def test_without_a_clock_the_wait_is_of_the_machine():
@@ -176,7 +201,7 @@ async def test_nothing_escapes(caplog):
                             "event=ops_alert_failed kind=undeclared error=TypeError"]
 
 
-@pytest.mark.parametrize("settings", [{"deployment_id": ""}, {"cooldown_s": 0}, {"cooldown_s": math.inf},
+@pytest.mark.parametrize("settings", [{"deployment_id": ""}, {"deployment_id": "\n"}, {"cooldown_s": 0}, {"cooldown_s": math.inf},
                                       {"cooldown_s": math.nan}], ids=str)
 def test_an_alerter_that_would_flood_or_fall_silent_is_refused(settings):
     with pytest.raises(ValueError):
@@ -247,6 +272,7 @@ def test_a_digest_that_raises_costs_the_field_and_not_the_line():
         raise Boom()
     assert (shown(broken, "t1"), shown(None, "t1"), shown(str.upper, "t1"), shown(str.upper, "")) == (
         "-", "-", "T1", "-")
+    assert shown(str, "a\nevent=x") == "a event=x"                      # an id begins no line of its own
 
 
 async def test_the_audit_row():
@@ -256,6 +282,10 @@ async def test_the_audit_row():
     [row] = await store.recent("t1")
     assert (row.tenant_id, row.action, row.actor, row.target, row.detail, row.created_at) == (
         "t1", "out.van_lost", "watcher", "van_lost", "n=2", 9.0)
+    for nobody in ("", " "):
+        with pytest.raises(ValueError):
+            await AuditAlertSink(store, actor="watcher").record(Alert("van_lost", tenant_id=nobody))
+    assert await store.recent("") == []
 
 
 # ── the seams a host calls ──────────────────────────────────────────────────────────────────

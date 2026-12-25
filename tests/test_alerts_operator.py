@@ -41,7 +41,7 @@ async def test_nobody_named_is_nobody_told():
         assert send.given == []
 
 
-@pytest.mark.parametrize("about", ["", BOX], ids=["no-tenant", "deployment"])
+@pytest.mark.parametrize("about", [BOX, f" {BOX}\n"], ids=["deployment", "padded"])
 async def test_the_deployment_is_the_platforms_matter_only(about):
     send = Door()
     assert await by_operator(send).deliver(Alert("van_lost", tenant_id=about)) is True
@@ -49,19 +49,31 @@ async def test_the_deployment_is_the_platforms_matter_only(about):
                            "Pottery · the platform\nThe van does not answer.\n→ Call the driver.")]
     for platform in (None, lambda: "", lambda: BOX, lambda: None):
         send = Door()
-        assert await by_operator(send, platform_tenant=platform).deliver(Alert("van_lost")) is False
+        assert await by_operator(send, platform_tenant=platform).deliver(Alert("van_lost", tenant_id=BOX)) is False
         assert send.given == []
 
 
 async def test_telling_every_operator_is_a_named_choice():
     send = Door(False, True)
-    assert await by_operator(send, broadcast_deployment_alerts=True).deliver(Alert("van_lost")) is True
+    assert await by_operator(send, broadcast_deployment_alerts=True).deliver(Alert("van_lost", tenant_id=BOX)) is True
     assert [g[:2] for g in send.given] == [("t1", "ana-1"), ("home", "root-1")]
     assert "Clay & Co" not in send.given[0][2]
     for soft in (1, "yes", None):
         send = Door()
-        await by_operator(send, broadcast_deployment_alerts=soft).deliver(Alert("van_lost"))
+        await by_operator(send, broadcast_deployment_alerts=soft).deliver(Alert("van_lost", tenant_id=BOX))
         assert [g[0] for g in send.given] == ["home"]
+
+
+@pytest.mark.parametrize("nobody", ["", " ", "\t\n", None, "\u00a0"], ids=repr)
+@pytest.mark.parametrize("broadcast", [False, True], ids=["one", "every"])
+async def test_an_alert_about_nobody_is_refused_and_told_to_no_one(nobody, broadcast, caplog):
+    send, one = Door(), OneDelivery()
+    alert = Alert("van_lost", tenant_id=nobody)
+    assert await by_operator(send, broadcast_deployment_alerts=broadcast).deliver(alert) is False
+    assert await through(one, fallback=by_operator(send, broadcast_deployment_alerts=True)).deliver(
+        alert) is False
+    assert send.given == [] and one.calls == []
+    assert said(caplog) == [("WARNING", "event=ops_alert_refused kind=van_lost reason=no_company")] * 2
 
 
 @pytest.mark.parametrize("answer, outcome, level, error", [
@@ -94,7 +106,7 @@ async def test_a_store_that_cannot_be_read_yields_nobody(caplog):
     broken = store()
     broken.fails = True
     for more in ({}, {"broadcast_deployment_alerts": True}):
-        for about in ("t1", ""):
+        for about in ("t1", BOX):
             send = Door()
             assert await by_operator(send, broken, **more).deliver(Alert("van_lost", tenant_id=about)
                                                                    ) is False
@@ -106,7 +118,7 @@ async def test_a_store_that_cannot_be_read_yields_nobody(caplog):
 async def test_the_line_says_whose_operator_it_was(caplog):
     broken = store()
     broken.fails = True
-    for about in ("t1", ""):
+    for about in ("t1", BOX):
         await by_operator(Door(), broken, digest=str, broadcast_deployment_alerts=True).deliver(
             Alert("van_lost", tenant_id=about))
     assert [m.split(" tenant=")[1] for _, m in said(caplog)] == ["t1 error=Boom", f"{BOX} error=Boom"]
@@ -117,11 +129,11 @@ async def test_nothing_is_ever_sent_to_a_word_that_means_nobody():
     odd.configs.update({"t3": tenant(None), "t4": tenant("  "), None: tenant("ghost"),
                         "None": tenant("ghost")})
     send = Door()
-    await by_operator(send, odd, broadcast_deployment_alerts=True).deliver(Alert("van_lost"))
+    await by_operator(send, odd, broadcast_deployment_alerts=True).deliver(Alert("van_lost", tenant_id=BOX))
     assert [g[0] for g in send.given] == ["t1", "home", "None"]          # the tenant called so, once
     for platform in (lambda: None, lambda: "t3"):
         send = Door()
-        assert await by_operator(send, odd, platform_tenant=platform).deliver(Alert("van_lost")) is False
+        assert await by_operator(send, odd, platform_tenant=platform).deliver(Alert("van_lost", tenant_id=BOX)) is False
         assert send.given == []
 
 
@@ -143,8 +155,9 @@ async def test_the_reader():
     broken.fails = True
     assert await directory(broken).reader("t1", alert) == ("", "")
     assert await directory(broken).operator(BOX) == ""                   # not asked: not a tenant
-    with pytest.raises(ValueError):
-        type(from_store)(store(), deployment_id="", operator_of=str, language_of=str, name_of=str)
+    for blank in ("", "  ", None):
+        with pytest.raises(ValueError):
+            type(from_store)(store(), deployment_id=blank, operator_of=str, language_of=str, name_of=str)
 
 
 # ── through the one delivery ────────────────────────────────────────────────────────────────
@@ -168,7 +181,7 @@ async def test_the_signal_its_key_and_its_text():
 @pytest.mark.parametrize("platform, filed", [("home", "home"), ("", BOX), (None, BOX)], ids=str)
 async def test_a_condition_of_the_deployment_is_filed_under_the_platform(platform, filed):
     one = OneDelivery("no_operator" if filed == BOX else "delivered")
-    assert await through(one, platform_tenant=lambda: platform).deliver(Alert("van_lost")) is (
+    assert await through(one, platform_tenant=lambda: platform).deliver(Alert("van_lost", tenant_id=BOX)) is (
         filed == "home")
     assert [c.tenant for c in one.calls] == [filed] and "Home" not in one.calls[0].text
 
@@ -180,7 +193,7 @@ async def test_a_condition_of_the_deployment_is_filed_under_the_platform(platfor
 async def test_a_fall_a_target_already_says_is_not_said_twice(change, sent):
     one = OneDelivery()
     settings = {"owned": ("van_lost",), "targets_delivering": lambda: True, **change}
-    assert await through(one, **settings).deliver(Alert("van_lost")) is bool(sent)
+    assert await through(one, **settings).deliver(Alert("van_lost", tenant_id=BOX)) is bool(sent)
     assert len(one.calls) == sent
     before = len(one.calls)
     assert await through(one, **settings).deliver(Alert("van_lost", tenant_id="t1")) is True
@@ -188,7 +201,7 @@ async def test_a_fall_a_target_already_says_is_not_said_twice(change, sent):
 
 
 async def test_a_fall_is_withheld_only_by_a_switch_somebody_gave():
-    assert await through(OneDelivery(), owned=("van_lost",)).deliver(Alert("van_lost")) is True
+    assert await through(OneDelivery(), owned=("van_lost",)).deliver(Alert("van_lost", tenant_id=BOX)) is True
 
 
 async def test_without_a_clock_the_day_is_today():
@@ -202,7 +215,7 @@ async def test_an_operator_that_cannot_be_read_withholds_nothing(caplog):
     broken, one = store(), OneDelivery()
     broken.fails = True
     assert await through(one, broken, owned=("van_lost",), targets_delivering=lambda: True).deliver(
-        Alert("van_lost")) is True
+        Alert("van_lost", tenant_id=BOX)) is True
     assert said(caplog) == [("WARNING", "event=ops_condition_operator_unread kind=van_lost error=Boom")]
 
 
@@ -210,11 +223,11 @@ async def test_the_fallback_is_for_a_deployment_nobody_answers_for(caplog):
     for answer in (True, False, 1):
         fallback = Door(answer)
         one = through(OneDelivery("no_operator", "no_operator", "undelivered"), fallback=fallback)
-        assert await one.deliver(Alert("van_lost")) is (answer is True)
+        assert await one.deliver(Alert("van_lost", tenant_id=BOX)) is (answer is True)
         assert await one.deliver(Alert("van_lost", tenant_id="t1")) is False
-        assert await one.deliver(Alert("van_lost")) is False
+        assert await one.deliver(Alert("van_lost", tenant_id=BOX)) is False
         assert len(fallback.given) == 1
-    assert await through(OneDelivery("no_operator")).deliver(Alert("van_lost")) is False
+    assert await through(OneDelivery("no_operator")).deliver(Alert("van_lost", tenant_id=BOX)) is False
     assert said(caplog) == [("WARNING", "event=ops_condition_fallback kind=van_lost")] * 3
 
 
