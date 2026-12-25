@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import pytest
@@ -105,6 +106,18 @@ def test_blocked_turn_counted(reg):
 def test_record_never_raises_on_garbage(reg):
     sink = PrometheusMetricsSink(registry=reg)
     sink.record(object())            # missing every attribute → swallowed, no exception
+
+
+def test_a_failed_record_writes_the_class_of_the_error_and_no_byte_of_the_event(reg, caplog):
+    """A conversion error quotes the value it refused, and the value came with the event."""
+    words = "Zorbina lives in Quexada"
+    with pytest.raises(ValueError, match="Zorbina"):       # the pair: the message does quote it
+        float(words)
+    with caplog.at_level(logging.DEBUG):
+        PrometheusMetricsSink(registry=reg).record(Event(elapsed_ms=words))
+    (record,) = [r for r in caplog.records if r.name == "cogno_observability.sink"]
+    assert record.getMessage() == "event=metrics_record_failed error=ValueError"
+    assert "Zorbina" not in repr(vars(record)) and record.exc_info is None
 
 
 def test_tenant_label_opt_in(reg):

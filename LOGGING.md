@@ -6,14 +6,15 @@ contexto de tenant). Regras:
 1. Use `logging.getLogger("cogno_observability.<módulo>")` no topo do módulo. Nada de
    handlers, formatters, `basicConfig` ou um `get_logger` próprio.
 2. Mensagem = só o fato, em `key=value`, sempre lazy:
-   `logger.warning("event=metrics_record_failed error=%s", exc)`.
+   `logger.warning("event=metrics_record_failed error=%s", error_class(exc))`.
+   De uma exceção entra só a CLASSE (`cogno_observability.error_class`), nunca a mensagem:
+   ela pode citar o valor que a causou.
    NÃO coloque tenant_id / timestamp / channel na mensagem — o host injeta via
    contextvars + Filter no root logger.
 3. Níveis:
    - **ERROR**  → nunca aqui; erro fatal vira exceção e propaga.
    - **WARNING**→ condição recuperada/tratada: `record()` falhou (best-effort,
-     observabilidade nunca quebra o turno — no sink de traços só com a CLASSE da
-     excepção, porque a mensagem pode trazer o valor que a causou), instrumentação HTTP pulada (extra
+     observabilidade nunca quebra o turno; só a classe da exceção), instrumentação HTTP pulada (extra
      `[http]` ausente), `PROMETHEUS_MULTIPROC_DIR` inexistente.
    - **INFO**   → marco raro: `event=metrics_mounted`, `event=http_instrumented`.
      NÃO por-turno (o `record()` é hot-path — silencioso).
@@ -29,7 +30,7 @@ para o log — não duplicar (o log é para eventos de plumbing, não para telem
 
 | Logger | Evento | Nível |
 |---|---|---|
-| `cogno_observability.sink` | `metrics_record_failed` (record deu erro — engolido) | WARNING |
+| `cogno_observability.sink` | `metrics_record_failed` (record deu erro — engolido; só a classe do erro) | WARNING |
 | `cogno_observability.tracing` | `trace_record_failed` (spans não emitidos — engolido; só a classe do erro) | WARNING |
 | `cogno_observability.instrument` | `metrics_mounted` / `http_instrumented` | INFO |
 | `cogno_observability.instrument` | `http_instrument_skipped` (sem o extra `[http]`) | WARNING |
