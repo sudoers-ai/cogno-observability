@@ -15,7 +15,8 @@ from cogno_observability.access_log import HTTP_CLIENT_LOGGERS
 from cogno_observability.alerts import Alert, TelegramAlertDelivery, install_token_redaction
 from cogno_observability.alerts.redaction import (CLIENT_LOGGERS, COMPRESSED_HEADER_LOGGERS, MASK, Secret,
                                                   TokenRedaction, checked_token, clean_value,
-                                                  mask_tokens, one_line, redact, token_forms)
+                                                  declared_name, evidence, mask_tokens, one_line, redact,
+                                                  token_forms)
 from alerts_fixtures import HALF, TEXTS, TOKEN, Boom
 
 URL = f"https://api.example.test/bot{TOKEN}/sendMessage"
@@ -98,6 +99,51 @@ def test_a_value_stays_on_one_line_and_in_the_alphabet_of_counts():
     assert one_line(f"a\nb\r\x1b[31m\u2028{TOKEN}") == f"a b [31m {MASK}"
     assert clean_value(f"n=1 é/{TOKEN}") == "n=1 _token_"
     assert clean_value("x" * 300) == "x" * 200 and clean_value(None) == "" and clean_value(0) == ""
+
+
+WORDS = frozenset({"queued", "state", "dead", "error", "Time.Out", "axes", "disk", "db"})
+
+
+@pytest.mark.parametrize("value, kept", [
+    ("queued=3 state=dead", "queued=3 state=dead"), ("dead", "dead"), ("dead 3", "dead 3"), ("3", "3"),
+    (3, "3"), (0, "0"), (-4, "-4"), (None, ""), ("", ""), ("  ", ""), ("queued=-", "queued=-"),
+    ("queued=", "queued="), ("axes=disk,db", "axes=disk,db"), ("error=Time.Out:2,dead:4",
+                                                             "error=Time.Out:2,dead:4"),
+    ("queued=3\nstate=dead", "queued=3 state=dead")], ids=repr)
+def test_evidence_keeps_declared_words_and_whole_numbers(value, kept):
+    assert evidence(value, WORDS) == kept == evidence(kept, WORDS)
+
+
+@pytest.mark.parametrize("value, kept", [
+    ("hunter2", "undeclared"), ("Dead", "undeclared"), ("state=hunter2", "state=undeclared"),
+    ("secret=3", "undeclared"), ("=3", "undeclared"), ("queued=3 call me", "queued=3 undeclared"),
+    ("error=it broke", "error=undeclared"),
+    ("my code is 4821", "undeclared"), ("my code is 48,21 -", "undeclared"),
+    ("the state is dead 4821", "undeclared state undeclared dead undeclared"),
+    ("axes=disk,hunter2,x,db", "axes=disk,undeclared,db"), ("error=Time.Out:x", "error=undeclared"),
+    ("error=x:2", "error=undeclared"), ("48:21", "undeclared"), ("queued=48:21", "queued=undeclared"),
+    ("queued=1234567890", "queued=undeclared"), (10 ** 9, "undeclared"), (10 ** 5000, "undeclared"),
+    (-10 ** 9, "undeclared"), ("queued=3.5", "queued=undeclared"), (3.5, "undeclared"), (True, "undeclared"),
+    (["dead"], "undeclared"), ("queued=\u0663", "queued=undeclared"), ("state=dead=dead", "state=undeclared"),
+    ("dead " * 201, "undeclared")], ids=lambda v: repr(v)[:30] if type(v) is not int else f"{v % 97}")
+def test_evidence_replaces_the_rest_by_one_word(value, kept):
+    assert evidence(value, WORDS) == kept
+    assert evidence("queued=3 state=dead") == "undeclared"               # nobody declared a word
+
+
+def test_evidence_is_cut_between_items():
+    assert evidence("queued=12345 " * 30, WORDS) == " ".join(["queued=12345"] * 15)
+    assert len(evidence("dead " * 200, WORDS)) == 199
+
+
+def test_a_name_nobody_declared_is_a_digest():
+    names = {declared_name(name, WORDS) for name in ("hunter2", "hunter3", "dead")}
+    assert "dead" in names and len(names) == 3 and all(len(n) in (4, 19) for n in names)
+    assert declared_name("hunter2", WORDS) == "undeclared_f52fbd32"
+    for same in ("undeclared_f52fbd32", "undeclared"):
+        assert declared_name(same, WORDS) == same
+    assert [declared_name(n, WORDS) for n in (None, "", [])] == ["undeclared"] * 3
+    assert declared_name("undeclared_hunter2", WORDS) != "undeclared_hunter2"
 
 
 @pytest.mark.parametrize("token", ["", None, 7, "a" * 15, "a" * 257, "1:aaaaaaaaaaaaaaa/../x",

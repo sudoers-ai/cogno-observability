@@ -26,7 +26,8 @@ from typing import (Any, Awaitable, Callable, Collection, Dict, Iterable, List, 
 from cogno_observability.alerts.conditions import fill, kind_name, pick, positive_seconds
 from cogno_observability.alerts.ledger import (DOWN, RECOVERED, Ledger, instant, parse_instant, slot_of,
                                                utc)
-from cogno_observability.alerts.redaction import clean_value
+from cogno_observability.alerts.redaction import (UNDECLARED, clean_value, declared_name,
+                                                  declared_words)
 from cogno_observability.alerts.targets import (FAILING, INSUFFICIENT, OK, READING_STATES, Reading,
                                                 Target)
 from cogno_observability.exc_log import error_class
@@ -247,11 +248,12 @@ class AvailabilityMonitor:
             for reading in readings:
                 if (not isinstance(reading, Reading) or reading.target not in self._targets
                         or reading.state not in READING_STATES):
+                    state = getattr(reading, "state", "")
                     log.warning("event=availability_undeclared target=%s state=%s",
-                                clean_value(getattr(reading, "target", "")),
-                                clean_value(getattr(reading, "state", "")))
+                                declared_name(getattr(reading, "target", ""), self._targets),
+                                state if state in READING_STATES else UNDECLARED)
                     continue
-                events.extend(await self._step(reading))
+                events.extend(await self._step(self._targets[reading.target].told(reading)))
             events.extend(await self._retry_recoveries())
         except Exception as exc:  # noqa: BLE001 — the loop goes on to its next reading
             log.warning("event=availability_tick_failed error=%s", error_class(exc))
@@ -449,19 +451,21 @@ def _unrecorded(key: Key, phase: str, exc: BaseException) -> None:
 class CountedNotice:
     """One notice per tenant and ``slot_s`` saying HOW MANY things a pass gave up on, by error class.
 
-    Called with ``(tenant_id, {error: count})``. ``error_name`` reads each error through the closed list
-    the caller keeps; a count that is not a positive whole number is dropped. The signal's key is
+    Called with ``(tenant_id, {error: count})``. ``error_name`` names each error, and ``words`` is every
+    name it may give: any other is counted as ``undeclared``, so the text of an error never travels. A
+    count that is not a positive whole number is dropped. The signal's key is
     ``<prefix><kind>#<slot>``. Returns the delivery's outcome, ``""`` when there was nothing to say.
     Never raises."""
 
     def __init__(self, kind: str, *, delivery: Any, render: "Callable[[str, str, Any], str]",
                  error_name: "Callable[[Any], str]", slot_s: float,
                  clock: "Optional[Callable[[], datetime]]" = None, prefix: str = "condition.",
-                 level: str = "alert", rule: str = "condition") -> None:
+                 level: str = "alert", rule: str = "condition",
+                 words: "Collection[str]" = ()) -> None:
         if kind != kind_name(kind):
             raise ValueError("a kind is written with a-z, 0-9 and _ (40 at most)")
         self._kind, self._delivery, self._render, self._error_name = kind, delivery, render, error_name
-        self._slot_s = positive_seconds("slot_s", slot_s)
+        self._slot_s, self._words = positive_seconds("slot_s", slot_s), declared_words(words)
         self._now = clock or (lambda: datetime.now(timezone.utc))
         self._prefix, self._level, self._rule = prefix, level, rule
 
@@ -470,7 +474,8 @@ class CountedNotice:
         out: "Dict[str, int]" = {}
         for name, count in (errors.items() if isinstance(errors, Mapping) else ()):
             if type(count) is int and count > 0:
-                known = clean_value(self._error_name(name))
+                known = self._error_name(name)
+                known = known if isinstance(known, str) and known in self._words else UNDECLARED
                 out[known] = out.get(known, 0) + count
         return dict(sorted(out.items()))
 

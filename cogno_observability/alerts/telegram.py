@@ -22,7 +22,7 @@ import time
 from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
-from cogno_observability.alerts.conditions import Alert, AlertTexts, kind_name, positive_seconds
+from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds
 from cogno_observability.alerts.redaction import (MASK, Secret, checked_token, install_token_redaction,
                                                   mask_tokens)
 from cogno_observability.exc_log import error_class, http_status
@@ -98,7 +98,7 @@ class TelegramAlertDelivery:
         the throttle held it, the carrier refused it, the call failed. Telling them apart would invite a
         retry in the one case where retrying is wrong."""
         try:
-            kind = kind_name(alert.kind)
+            kind = self._texts.kind_of(alert)
             if not self._due(kind):
                 self.suppressed += 1
                 return False
@@ -110,7 +110,7 @@ class TelegramAlertDelivery:
             return False
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_delivery_failed kind=%s error=%s status=%s",
-                        kind_name(getattr(alert, "kind", "")), error_class(exc), http_status(exc))
+                        self._texts.kind_of(alert), error_class(exc), http_status(exc))
             return False
 
     async def send_notice(self, text: str) -> bool:

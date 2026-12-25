@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Collection, List, Optional, Tuple
 
 from cogno_observability.access_log import Digest
-from cogno_observability.alerts.conditions import Alert, AlertDelivery, AlertTexts, kind_name, shown
+from cogno_observability.alerts.conditions import Alert, AlertDelivery, AlertTexts, shown
 from cogno_observability.alerts.ledger import instant, slot_of, utc
 from cogno_observability.alerts.redaction import clean_value
 from cogno_observability.audit import AuditEvent
@@ -115,7 +115,7 @@ class TenantOperatorDelivery:
             return DELIVERED in outcomes
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s",
-                        kind_name(getattr(alert, "kind", "")), error_class(exc))
+                        self._texts.kind_of(alert), error_class(exc))
             return False
 
     async def _recipients(self, alert: Alert) -> "List[Tuple[str, str]]":
@@ -130,13 +130,14 @@ class TenantOperatorDelivery:
             operator = await self._directory.operator(tenant)
             return [(tenant, operator)] if operator else []
         except Exception as exc:  # noqa: BLE001 — see the docstring
-            log.warning("event=ops_alert_operator_unresolved kind=%s tenant=%s error=%s", alert.kind,
+            log.warning("event=ops_alert_operator_unresolved kind=%s tenant=%s error=%s",
+                        self._texts.kind_of(alert),
                         shown(self._digest, tenant or self._directory.deployment_id), error_class(exc))
             return []
 
     async def _one(self, alert: Alert, tenant: str, operator: str) -> str:
         language, name = await self._directory.reader(tenant, alert)
-        error = "-"
+        kind, error = self._texts.kind_of(alert), "-"
         try:
             text = self._texts.render(alert, language, tenant_name=name)
             outcome = DELIVERED if await self._send(tenant, operator, text) is True else UNDELIVERED
@@ -144,15 +145,15 @@ class TenantOperatorDelivery:
             outcome, error = FAILED, error_class(exc)
         log.log(logging.INFO if outcome == DELIVERED else logging.WARNING,
                 "event=ops_alert_delivered kind=%s tenant=%s operator=%s outcome=%s error=%s",
-                alert.kind, shown(self._digest, tenant), shown(self._digest, operator), outcome, error)
+                kind, shown(self._digest, tenant), shown(self._digest, operator), outcome, error)
         if self._audit is not None:
             try:
                 await self._audit.record(AuditEvent(
                     tenant_id=tenant, action=self._action, actor=self._actor, target=operator,
-                    detail=json.dumps({"kind": alert.kind, "outcome": outcome}),
+                    detail=json.dumps({"kind": kind, "outcome": outcome}),
                     created_at=alert.created_at))
             except Exception as exc:  # noqa: BLE001 — the row is best-effort, like every sink
-                log.warning("event=ops_alert_delivered_audit_failed kind=%s error=%s", alert.kind,
+                log.warning("event=ops_alert_delivered_audit_failed kind=%s error=%s", kind,
                             error_class(exc))
         return outcome
 
@@ -197,10 +198,10 @@ class ConditionDelivery:
             if of_the_deployment:
                 tenant = str(self._platform_tenant() or "").strip() or self._directory.deployment_id
                 if (alert.kind in self._owned and self._targets_delivering() is True
-                        and await self._operator_named(alert.kind, tenant)):
+                        and await self._operator_named(self._texts.kind_of(alert), tenant)):
                     return False
             now = utc(self._clock())
-            kind = kind_name(alert.kind)
+            kind = self._texts.kind_of(alert)
             signal = {"counter": f"{self._prefix}{kind}#{slot_of(now, self._slot_s)}",
                       "level": self._level, "rule": self._rule, "kind": kind,
                       "detail": clean_value(alert.detail), "at": instant(now)}
@@ -216,13 +217,13 @@ class ConditionDelivery:
             return outcome == self._delivered
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s",
-                        kind_name(getattr(alert, "kind", "")), error_class(exc))
+                        self._texts.kind_of(alert), error_class(exc))
             return False
 
     async def _operator_named(self, kind: str, tenant: str) -> bool:
         try:
             return bool(await self._directory.operator(tenant))
         except Exception as exc:  # noqa: BLE001 — unknown is not "named": nothing is withheld on it
-            log.warning("event=ops_condition_operator_unread kind=%s error=%s", kind_name(kind),
+            log.warning("event=ops_condition_operator_unread kind=%s error=%s", kind,
                         error_class(exc))
             return False

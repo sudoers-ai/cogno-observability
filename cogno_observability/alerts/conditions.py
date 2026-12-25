@@ -13,11 +13,15 @@ who has to act, and in which languages. An alert whose remedy nobody wrote down 
 tenant's dead channel must not silence another's. It is local to the process. What it swallows is
 counted (:attr:`Alerts.suppressed`).
 
-**What travels.** ``Alert.detail`` is EVIDENCE: a count, a state, a class name. It is reduced to those
-characters (:func:`~cogno_observability.alerts.redaction.clean_value`), and no alert, however it was
-built, holds anything shaped like a bot token. ``verbatim_detail=True`` keeps the caller's text as it
-came, for a deployment whose every caller passes a closed word already: what a provider or a person
-wrote then reaches the log and the audit trail.
+**What travels.** ``Alert.detail`` is EVIDENCE: whole numbers and the words its condition declares
+(:attr:`Condition.words`). Anything else, a password, a key or a message a person wrote, is replaced by
+one fixed word when the alert is built (:func:`~cogno_observability.alerts.redaction.evidence`), and a
+kind no table declares travels as a digest of its name.
+
+``verbatim_detail=True`` is DANGEROUS and off. It keeps the caller's text as it came, without a bot
+token and on one line: whatever a provider or a person wrote then reaches the log and the audit trail,
+and stays there. It is for a deployment whose every caller passes a closed word already, and only
+``True`` itself turns it on.
 """
 
 from __future__ import annotations
@@ -25,11 +29,12 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from dataclasses import InitVar, dataclass, field
+from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequence, Tuple,
+                    runtime_checkable)
 
 from cogno_observability.access_log import Digest
-from cogno_observability.alerts.redaction import clean_value, one_line
+from cogno_observability.alerts.redaction import declared_name, declared_words, evidence, one_line
 from cogno_observability.audit import AuditEvent
 from cogno_observability.exc_log import error_class
 
@@ -93,15 +98,19 @@ class Condition:
     """One declared condition: what happened, who has to act, and where it is detected.
 
     ``what`` and ``who_acts`` are read by a PERSON, so each is ``{language: text}``. ``detected_at``
-    names the places that raise it: a condition nobody detects is a wish, and is refused."""
+    names the places that raise it: a condition nobody detects is a wish, and is refused. ``words`` is
+    the whole vocabulary of its evidence (``("queued", "state", "stuck")`` for ``queued=3 state=stuck``);
+    without one an alert of this kind carries whole numbers only."""
 
     kind: str
     what: "Mapping[str, str]"
     who_acts: "Mapping[str, str]"
     detected_at: "Tuple[str, ...]"
     default_language: str = "en"
+    words: "Collection[str]" = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "words", declared_words(self.words))
         if not self.detected_at:
             raise ValueError("a condition nobody detects is a wish")
         if self.kind != kind_name(self.kind):
@@ -117,14 +126,21 @@ class Condition:
 @dataclass(frozen=True)
 class Alert:
     """One raised alert. ``tenant_id`` is the company it is about, or the deployment's own id. No field
-    keeps a bot token or a control character, whoever builds it."""
+    keeps a bot token or a control character, whoever builds it.
+
+    ``detail`` keeps whole numbers and ``words``, the vocabulary of the condition;
+    ``verbatim_detail=True`` is DANGEROUS and keeps any text (see the module)."""
 
     kind: str
     detail: str = ""
     tenant_id: str = ""
     created_at: float = field(default_factory=time.time)
+    words: InitVar[Collection[str]] = ()
+    verbatim_detail: InitVar[bool] = False
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, words: "Collection[str]", verbatim_detail: bool) -> None:
+        if verbatim_detail is not True:
+            object.__setattr__(self, "detail", evidence(self.detail, declared_words(words)))
         for name in ("kind", "detail", "tenant_id"):
             object.__setattr__(self, name, one_line(getattr(self, name)))
 
@@ -165,6 +181,11 @@ class AlertTexts:
         """Is this alert about the deployment, and not about one company?"""
         tenant = alert.tenant_id.strip()
         return not tenant or tenant == self.deployment_id
+
+    def kind_of(self, alert: Any) -> str:
+        """The kind of ``alert`` as a line, a row or a key may carry it: a declared one, or a digest.
+        Total."""
+        return declared_name(getattr(alert, "kind", ""), self.conditions)
 
     def render(self, alert: Alert, language: str = "", *, tenant_name: str = "") -> str:
         """Pure: the language and the name are resolved by whoever delivers."""
@@ -242,7 +263,8 @@ class Alerts:
     * ``on_undelivered(alert)`` is told when the pager did not take an alert, for the host that counts
       how often its own pager failed.
 
-    ``now`` is monotonic: a clock that steps neither repeats an alert nor silences one for ever."""
+    ``now`` is monotonic: a clock that steps neither repeats an alert nor silences one for ever.
+    ``verbatim_detail=True`` is DANGEROUS: free text then reaches every sink (see the module)."""
 
     def __init__(self, conditions: "Mapping[str, Condition]", *, deployment_id: str, cooldown_s: float,
                  sinks: "Sequence[AlertSink]" = (), delivery: "Optional[AlertDelivery]" = None,
@@ -272,15 +294,18 @@ class Alerts:
         """Was ``kind`` RAISED? ``False`` is "inside the cooldown". Never raises.
 
         ``tenant_id`` is required: an alert is about one company or about the deployment, and the caller
-        says which. An empty id is the deployment. A kind no table declares is raised all the same, and
+        says which. An empty id is the deployment. ``detail`` keeps whole numbers and the condition's
+        own words. A kind no table declares is raised all the same, under a digest of its name, and
         said: losing the signal is the failure this exists to remove."""
         try:
-            name = kind if kind in self._conditions else kind_name(kind)
-            if kind not in self._conditions:
+            condition = self._conditions.get(kind)
+            name = declared_name(kind, self._conditions)
+            if condition is None:
                 log.warning("event=ops_alert_undeclared kind=%s — raised, but no table declares it",
                             name)
-            alert = Alert(kind=name, detail=detail if self._verbatim else clean_value(detail),
-                          tenant_id=tenant_id or self.deployment_id)
+            alert = Alert(kind=name, detail=detail, tenant_id=tenant_id or self.deployment_id,
+                          words=condition.words if condition is not None else (),
+                          verbatim_detail=self._verbatim)
             key = (alert.kind, alert.tenant_id)
             if not self._due(key):
                 self.suppressed += 1
@@ -297,7 +322,8 @@ class Alerts:
             await self._tell_operator(alert)
             return True
         except Exception as exc:  # noqa: BLE001 — see the docstring
-            log.warning("event=ops_alert_failed kind=%s error=%s", kind_name(kind), error_class(exc))
+            log.warning("event=ops_alert_failed kind=%s error=%s",
+                        declared_name(kind, self._conditions), error_class(exc))
             return False
 
     async def _tell_operator(self, alert: Alert) -> None:

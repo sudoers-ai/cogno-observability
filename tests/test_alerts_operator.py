@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from cogno_observability.alerts import Alert, ConditionDelivery, TenantOperatorDelivery
-from alerts_fixtures import BOX, TEXTS, Boom, Door, OneDelivery, Tenants, directory, tenant
+from alerts_fixtures import BOX, KILN, TEXTS, Boom, Door, OneDelivery, Tenants, directory, tenant
 
 AT = datetime(2031, 5, 14, 10, 20, 30, tzinfo=timezone.utc)
 
@@ -156,12 +156,12 @@ def through(one, tenants=None, **more):
 
 async def test_the_signal_its_key_and_its_text():
     one = OneDelivery()
-    assert await through(one).deliver(Alert("kiln_cold", "Err(x) n=1", "t1")) is True
+    assert await through(one).deliver(Alert("kiln_cold", "Err(x) n=1", "t1", words=KILN)) is True
     [call] = one.calls
     assert (call.tenant, call.day, call.text.splitlines()[0]) == ("t1", "2031-05-14",
                                                                   "Poterie · Clay & Co")
     assert call.signal == {"counter": "condition.kiln_cold#20", "level": "alert", "rule": "condition",
-                           "kind": "kiln_cold", "detail": "Err_x_ n=1", "at": "2031-05-14T10:20:30Z"}
+                           "kind": "kiln_cold", "detail": "undeclared n=1", "at": "2031-05-14T10:20:30Z"}
     assert call.facts == {k: call.signal[k] for k in ("kind", "detail", "at")}
 
 

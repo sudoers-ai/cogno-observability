@@ -13,9 +13,11 @@ TOKEN = "100200300" + ":" + HALF
 
 CONDITIONS = {
     "kiln_cold": Condition("kiln_cold", {"en": "The kiln went cold.", "fr": "Le four est froid."},
-                           {"en": "Light it again.", "fr": "Rallumez-le."}, ("kiln:watch",)),
+                           {"en": "Light it again.", "fr": "Rallumez-le."}, ("kiln:watch",),
+                           words=("n", "error", "ValueError", "gas")),
     "van_lost": Condition("van_lost", {"en": "The van does not answer."}, {"en": "Call the driver."},
                           ("van:ping",))}
+KILN = CONDITIONS["kiln_cold"].words
 FRAMES = {"en": AlertFrame(head="Pottery · {company}"),
           "fr": AlertFrame(head="Poterie · {company}", platform="la plateforme",
                            unnamed="cette entreprise", unknown="(inconnu)")}

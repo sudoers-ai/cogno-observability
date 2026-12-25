@@ -22,7 +22,7 @@ START = datetime(2031, 5, 14, 23, 50, tzinfo=UTC)
 
 def target(name, open_after=1, close_after=1):
     return Target(name, {"en": f"{name} fell.", "fr": f"{name} est en panne."}, {"en": "Look at it."},
-                  {"en": f"The {name}"}, open_after, close_after)
+                  {"en": f"The {name}"}, open_after, close_after, words=("n",), subjects=("a", "b", "c"))
 
 
 TARGETS = declare(target("oven", 2, 2), target("loops"), target("door"))
@@ -440,9 +440,29 @@ async def test_a_source_that_fails_says_nothing_and_an_unknown_reading_is_named(
     assert await one.see() == [("door", "down", "delivered")]
     assert lines(caplog) == [
         "event=availability_source_failed source=broken error=Boom",
-        "event=availability_undeclared target=kiln state=ok",
-        "event=availability_undeclared target=door state=Odd_",
-        "event=availability_undeclared target= state="]
+        "event=availability_undeclared target=undeclared_cdfe9ad5 state=ok",
+        "event=availability_undeclared target=door state=undeclared",
+        "event=availability_undeclared target=undeclared state=undeclared"]
+
+
+async def test_a_reading_leaves_with_the_words_and_the_names_its_target_declares():
+    known = declare(Target("loops", {}, {}, {}, 1, 1, words=("dead", "ValueError"), subjects=("b loop",)))
+    one = OneDelivery()
+
+    async def source():
+        return loop_readings("loops", {"b loop": {"state": "dead", "failures": 4, "error": "ValueError"},
+                                       "other": {"state": "dead", "failures": 1, "error": "Ana said hi"}},
+                             bad=("dead",), ok="fine")
+    monitor = AvailabilityMonitor(known, NoticeTexts(known), Ledger(known), delivery=one, store=one,
+                                  sources=[source], tenant=lambda: "home", retry_s=600, snapshot_slot_s=60,
+                                  lookback_days=1, clock=lambda: START)
+    await monitor.tick()
+    assert [(c.signal["counter"], c.signal["value"]) for c in one.calls] == [
+        ("availability.loops.b_loop#0.down", "dead failed_ticks=4 error=ValueError"),
+        ("availability.loops.undeclared_d9298a10#0.down", "dead failed_ticks=1 error=undeclared")]
+    for wrong in ({"words": "dead"}, {"words": ("two words",)}, {"subjects": "loop"}):
+        with pytest.raises(ValueError):
+            Target("loops", {}, {}, {}, 1, 1, **wrong)
 
 
 async def test_a_pass_never_raises(caplog):
@@ -541,7 +561,7 @@ async def test_a_stale_ok_is_not_an_ok():
 # ── a condition that is a count ─────────────────────────────────────────────────────────────
 def counted(one, **more):
     values = dict(delivery=one, slot_s=1800, clock=lambda: START, render=lambda t, d, s: f"{t} {s['count']}",
-                  error_name=lambda e: e if e in ("Timeout", "Refused") else "other")
+                  error_name=lambda e: "Timeout" if e == "Timeout" else str(e), words=("Timeout", "Refused"))
     values.update(more)
     return CountedNotice("jobs_dropped", **values)
 
@@ -552,8 +572,8 @@ async def test_a_count_by_error_class():
                                        "z": "4", "w": -1}) == "shadow"
     [call] = one.calls
     assert call.signal == {"counter": "condition.jobs_dropped#47", "level": "alert", "rule": "condition",
-                           "kind": "jobs_dropped", "detail": "count=6 errors=Timeout:2,other:4", "count": 6,
-                           "errors": {"Timeout": 2, "other": 4}, "at": "2031-05-14T23:50:00Z"}
+                           "kind": "jobs_dropped", "detail": "count=6 errors=Timeout:2,undeclared:4", "count": 6,
+                           "errors": {"Timeout": 2, "undeclared": 4}, "at": "2031-05-14T23:50:00Z"}
     assert (call.tenant, call.day, call.text) == ("t1", "2031-05-14", "t1 6")
     assert call.facts == {k: call.signal[k] for k in ("kind", "detail", "count", "errors", "at")}
 
@@ -569,6 +589,9 @@ async def test_nothing_to_say_is_not_said(caplog):
         CountedNotice("Jobs!", delivery=one, render=str, error_name=str, slot_s=5)
     with pytest.raises(ValueError):
         counted(one, slot_s=0)
+    with pytest.raises(ValueError):
+        counted(one, words="Timeout")
+    assert counted(one, error_name=lambda e: ["Timeout"]).counted({"x": 2}) == {"undeclared": 2}
     assert await counted(OneDelivery("shadow"), clock=None)("t1", {"Timeout": 1}) == "shadow"
 
 

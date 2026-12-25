@@ -13,25 +13,34 @@ request a traceback can print. So the token is held at four doors:
 * **the exception**: this package never renders one. A line carries the CLASS and the HTTP status;
 * **a value somebody hands in**: :func:`mask_tokens` takes out anything shaped like a token, whoever
   it belongs to, before it is stored, logged or sent.
+
+**A shape catches a token and nothing else.** A password, a key of another service and a message a
+person wrote look like any other text, so what an alert carries as evidence is not searched for them: it
+is rebuilt by :func:`evidence` from the words somebody declared and from whole numbers, and the rest
+becomes :data:`UNDECLARED`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import traceback
 import urllib.parse
-from typing import Any, Iterable, Mapping, Tuple
+from typing import AbstractSet, Any, Collection, FrozenSet, Iterable, List, Mapping, Tuple
 
 from cogno_observability.access_log import HTTP_CLIENT_LINE_UNREADABLE, HTTP_CLIENT_LOGGERS
 
 __all__ = ["CLIENT_LOGGERS", "COMPRESSED_HEADER_LOGGERS", "MASK", "Secret", "TokenRedaction",
-           "clean_value", "install_token_redaction", "mask_tokens", "one_line", "redact",
-           "token_forms"]
+           "UNDECLARED", "clean_value", "declared_name", "declared_words", "evidence",
+           "install_token_redaction", "mask_tokens", "one_line", "redact", "token_forms"]
 
 #: What stands where a token was. A marker and not an empty string: a reader can tell a redaction from
 #: a bug.
 MASK = "[token]"
+
+#: What stands where evidence held anything nobody declared.
+UNDECLARED = "undeclared"
 
 #: The loggers an HTTP client writes a request's target to. A logger's filters run only for the records
 #: logged on it, so a child is named by itself.
@@ -50,6 +59,13 @@ _BARE = re.compile(r"(?<!\d)\d{5,20}" + _COLON + r"[A-Za-z0-9_-]{16,}")
 _VALUE = re.compile(r"[^A-Za-z0-9_=.,:+ -]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _MIN_HALF = 16
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+#: Nine digits at most: a count fits, and a telephone number with its area does not.
+_NUMBER = re.compile(r"-?[0-9]{1,9}")
+#: An item with no letter: a number nobody named.
+_NAMELESS = re.compile(r"[^A-Za-z_]*")
+_REPLACED = re.compile(UNDECLARED + r"(_[0-9a-f]{8})?")
+_MAX_READ, _MAX_WRITTEN = 1000, 200
 #: The attributes every record has. Any other was put there by ``extra=``.
 _RECORD = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 
@@ -123,6 +139,76 @@ def clean_value(value: Any) -> str:
     """A value as it may be stored, logged and sent: no token, only the characters of counts, states
     and class names, at most 200 of them."""
     return _VALUE.sub("_", mask_tokens(value or "")).strip()[:200]
+
+
+# ── evidence: declared words and whole numbers ───────────────────────────────────────────────
+def declared_words(words: "Iterable[str]") -> "FrozenSet[str]":
+    """The vocabulary of :func:`evidence`, checked: letters, digits, ``_``, ``.`` and ``-``, 64 at most,
+    and no digit or sign first. One text instead of a collection is refused: it would declare its
+    letters."""
+    table = frozenset(() if isinstance(words, (str, bytes)) else words)
+    if isinstance(words, (str, bytes)) or not all(
+            isinstance(word, str) and _WORD.fullmatch(word) for word in table):
+        raise ValueError("declared words: a collection of words of letters, digits, '_', '.' and '-', "
+                         "each beginning with a letter or '_' (64 at most)")
+    return table
+
+
+def declared_name(name: str, table: "Collection[str]") -> str:
+    """``name`` when ``table`` declares it. When it does not, ``undeclared_`` and eight hexadecimal digits
+    of its SHA-256: two such names stay two, whoever wrote the code can tell which is which, and the text
+    itself is nowhere. Total, and a name it already replaced stays as it is."""
+    if not isinstance(name, str) or not name:
+        return UNDECLARED
+    if name in table or _REPLACED.fullmatch(name):
+        return name
+    return f"{UNDECLARED}_{hashlib.sha256(name.encode('utf-8', 'replace')).hexdigest()[:8]}"
+
+
+def _part(part: str, words: "AbstractSet[str]") -> str:
+    """One value of an item: a word, a whole number, or a word and what it counts (``word:3``)."""
+    first, *rest = part.split(":")
+    if first in words or (not rest and (_NUMBER.fullmatch(first) or first in ("", "-"))):
+        if all(atom in words or _NUMBER.fullmatch(atom) for atom in rest):
+            return part
+    return UNDECLARED
+
+
+def _item(item: str, words: "AbstractSet[str]") -> str:
+    """``word``, ``name=value`` or ``name=value,value``. A name nobody declared takes its value with it."""
+    name, equals, values = item.partition("=")
+    if equals and name not in words:
+        return UNDECLARED
+    parts = [_part(part, words) for part in (values if equals else item).split(",")]
+    kept = [part for i, part in enumerate(parts) if part != UNDECLARED or parts[i - 1:i] != [UNDECLARED]]
+    return (name + equals if equals else "") + ",".join(kept)
+
+
+def evidence(value: Any, words: "AbstractSet[str]" = frozenset()) -> str:
+    """What an alert may say it saw: the ``words`` somebody declared, whole numbers, and the signs that
+    join them (``name=3``, ``name=word``, ``a,b``, ``word:3``). Everything else is :data:`UNDECLARED`,
+    once per run, so not even the length of a message is told. Total.
+
+    A number that stands alone is kept only in a text with nothing undeclared in it: "my code is 4821" is
+    a text somebody wrote, and its number goes with it."""
+    if type(value) is int:
+        return str(value) if -10 ** 9 < value < 10 ** 9 else UNDECLARED
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str) or len(value) > _MAX_READ:
+        return UNDECLARED
+    known = words | {UNDECLARED}
+    items = [_item(item, known) for item in value.split()]
+    if any(UNDECLARED in item for item in items):
+        items = [UNDECLARED if _NAMELESS.fullmatch(item) else item for item in items]
+    kept: "List[str]" = []
+    for item in items:
+        if item == UNDECLARED and kept and kept[-1].endswith(UNDECLARED):
+            continue
+        if len(" ".join((*kept, item))) > _MAX_WRITTEN:
+            break
+        kept.append(item)
+    return " ".join(kept)
 
 
 class TokenRedaction(logging.Filter):

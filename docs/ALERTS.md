@@ -9,7 +9,7 @@ database and holds no default recipient.
 
 | Piece | What it is |
 | --- | --- |
-| `Condition` | one declared condition: what happened, who acts, in which languages, and where it is raised |
+| `Condition` | one declared condition: what happened, who acts, in which languages, where it is raised, and the words of its evidence |
 | `Alerts` | the one emission point: a latch per condition and company, the sinks, then the deliveries |
 | `AlertTexts` | the message a person reads |
 | `TelegramAlertDelivery` | one carrier: one bot, one chat |
@@ -43,11 +43,38 @@ A client the host builds on another library logs under another name: call
   it to every tenant's operator: each customer then learns of a state of the machine.
 * A company's name is shown only to that company. An alert about a company whose name is unknown says "this
   company", never its id.
-* `detail` is evidence, reduced to the characters of counts and class names, and is never in the message a
-  person reads. `verbatim_detail=True` keeps the caller's text in the log and the audit row: only for a host
-  whose every caller passes a closed word.
+* The evidence (`detail`) is never in the message a person reads.
 * A delivery counts as accepted only when it answers `True`. Accepted means the carrier took it, not that
   somebody read it.
+
+## What an alert may say it saw
+
+A password, a key and a message somebody wrote have no shape a filter could look for. So the evidence is
+not searched: it is rebuilt from what was declared, and the rest is one fixed word, `undeclared`.
+
+```python
+Condition("queue_stuck", what=…, who_acts=…, detected_at=("worker:watch",),
+          words=("queued", "state", "stalled"))
+```
+
+| The caller passes | What reaches the log, the audit row and the notice |
+| --- | --- |
+| `queued=12 state=stalled` | `queued=12 state=stalled` |
+| `queued=12 state=<any other text>` | `queued=12 state=undeclared` |
+| a sentence, a key, a password | `undeclared` |
+
+* **What is kept**: a declared word, a whole number of at most nine digits, and `name=value`, `a,b` and
+  `word:3` made of them. A number that stands alone goes too when anything beside it was not declared.
+* `Condition.words` declares the vocabulary of an alert, and `Target.words` what a reading adds to the
+  words of the readers here (`READING_WORDS`). `CountedNotice(words=…)` declares the names of its errors.
+* **A name nobody declared** (the kind of an alert, the subject of a reading, a target) is written as
+  `undeclared_` and eight digits of its SHA-256. The alert still leaves, two of them stay two, and whoever
+  wrote the code can tell which it is. Declare the subjects of a target in `Target.subjects`.
+* An `Alert` built by hand is reduced too: it takes the condition's `words`.
+
+**`verbatim_detail=True` is dangerous.** It keeps the caller's text, whatever it holds, in the log and in the
+audit trail; only a bot token and the line breaks are taken out. It is off, nothing but `True` itself turns
+it on, and it is right only where every caller already passes a closed word.
 
 ## The locks
 

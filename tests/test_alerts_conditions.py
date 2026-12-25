@@ -11,7 +11,7 @@ from cogno_observability.alerts import (Alert, AlertFrame, Alerts, AlertTexts, A
                                         LoggingAlertSink, build_transport, raise_if_wired)
 from cogno_observability.alerts.conditions import fill, kind_name, pick, positive_seconds, shown
 from cogno_observability.audit import InMemoryAuditStore
-from alerts_fixtures import BOX, CONDITIONS, FRAMES, TEXTS, TOKEN, Boom, Clock, Door
+from alerts_fixtures import BOX, CONDITIONS, FRAMES, KILN, TEXTS, TOKEN, Boom, Clock, Door
 
 LOG = "cogno_observability.alerts.conditions"
 
@@ -118,15 +118,19 @@ async def test_without_a_clock_the_wait_is_of_the_machine():
     assert [await one.raise_alert("kiln_cold", tenant_id="t1") for _ in range(2)] == [True, False]
 
 
-async def test_evidence_is_reduced_to_its_characters_unless_the_host_says_otherwise():
-    for verbatim, detail in ((False, "Err_x_ n=1"), (True, "Err(x) n=1"), (1, "Err_x_ n=1")):
-        sink = Door()
-        await alerts(sinks=(sink,), verbatim_detail=verbatim).raise_alert(
-            "kiln_cold", tenant_id="t1", detail="Err(x) n=1")
-        assert sink.given[0][0].detail == detail
+async def test_evidence_is_the_words_of_its_condition_unless_the_host_says_otherwise():
+    text = "gas n=1 it is hunter2"
+    for more in ({}, *({"verbatim_detail": soft} for soft in (False, None, 1, "true", "yes", [0], object()))):
+        for kind, detail in (("kiln_cold", "gas n=1 undeclared"), ("van_lost", "undeclared")):
+            sink = Door()
+            await alerts(sinks=(sink,), **more).raise_alert(kind, tenant_id="t1", detail=text)
+            assert sink.given[0][0].detail == detail
+        if more:
+            assert Alert("kiln_cold", text, "t1", words=KILN, **more).detail == "gas n=1 undeclared"
+    assert Alert("kiln_cold", text, "t1", verbatim_detail=True).detail == text
     sink = Door()
-    await alerts(sinks=(sink,)).raise_alert("kiln_cold", tenant_id="t1", detail="Err(x) n=1")
-    assert sink.given[0][0].detail == "Err_x_ n=1"
+    await alerts(sinks=(sink,), verbatim_detail=True).raise_alert("kiln_cold", tenant_id="t1", detail=text)
+    assert sink.given[0][0].detail == text
     sink = Door()
     await alerts(sinks=(sink,), verbatim_detail=True).raise_alert("kiln_cold", tenant_id="t1",
                                                                   detail=f"on /bot{TOKEN}/x\nnext")
@@ -136,8 +140,22 @@ async def test_evidence_is_reduced_to_its_characters_unless_the_host_says_otherw
 async def test_a_kind_nobody_declared_is_raised_and_said(caplog):
     sink = Door()
     assert await alerts(sinks=(sink,)).raise_alert("What? 1", tenant_id="t1") is True
-    assert sink.given[0][0].kind == "what_1"
-    assert said(caplog) == ["event=ops_alert_undeclared kind=what_1"]
+    assert sink.given[0][0].kind == "undeclared_bdf0861c"
+    assert said(caplog) == ["event=ops_alert_undeclared kind=undeclared_bdf0861c"]
+    assert TEXTS.kind_of(sink.given[0][0]) == "undeclared_bdf0861c"      # and it is one name all the way
+    caplog.clear()
+
+    def broken():
+        raise Boom()
+    assert await alerts(broken).raise_alert("What? 1", tenant_id="t1") is False
+    assert said(caplog)[-1] == "event=ops_alert_failed kind=undeclared_bdf0861c error=Boom"
+
+
+def test_a_condition_declares_words_and_not_a_text():
+    for words in ("gas", ("two words",), ("n=1",), ("7",), ("",), (3,), ("w" * 65,), ("a\n",)):
+        with pytest.raises(ValueError):
+            Condition("x", {}, {}, ("y",), words=words)
+    assert Condition("x", {}, {}, ("y",), words=["w" * 64, "_a.b-3"]).words == {"w" * 64, "_a.b-3"}
 
 
 async def test_a_sink_that_raises_is_named_and_the_others_write(caplog):
@@ -214,7 +232,7 @@ async def test_the_operator_needs_no_switch_and_comes_after_the_record(caplog):
 
 # ── the two sinks ───────────────────────────────────────────────────────────────────────────
 async def test_the_line_has_the_remedy_and_the_company_only_as_the_host_digests_it(caplog):
-    alert = Alert("kiln_cold", "n=1", "tenant-9")
+    alert = Alert("kiln_cold", "n=1", "tenant-9", words=KILN)
     await LoggingAlertSink(CONDITIONS).record(alert)
     await LoggingAlertSink(CONDITIONS, digest=lambda v: f"#{len(v)}", language="fr").record(alert)
     await LoggingAlertSink(CONDITIONS, logger=logging.getLogger("host.alerts")).record(Alert("other"))
@@ -234,7 +252,7 @@ def test_a_digest_that_raises_costs_the_field_and_not_the_line():
 async def test_the_audit_row():
     store = InMemoryAuditStore()
     await AuditAlertSink(store, actor="watcher", prefix="out.").record(
-        Alert("van_lost", "n=2", "t1", created_at=9.0))
+        Alert("van_lost", "n=2", "t1", created_at=9.0, words=("n",)))
     [row] = await store.recent("t1")
     assert (row.tenant_id, row.action, row.actor, row.target, row.detail, row.created_at) == (
         "t1", "out.van_lost", "watcher", "van_lost", "n=2", 9.0)

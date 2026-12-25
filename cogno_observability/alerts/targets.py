@@ -16,15 +16,21 @@ from typing import Any, Collection, List, Mapping
 
 from cogno_observability.alerts.conditions import pick
 from cogno_observability.alerts.ledger import subject_name
-from cogno_observability.alerts.redaction import clean_value
+from cogno_observability.alerts.redaction import (clean_value, declared_name, declared_words,
+                                                  evidence)
 
-__all__ = ["FAILING", "INSUFFICIENT", "OK", "READING_STATES", "Reading", "Target", "alive_reading",
-           "declare", "health_reading", "loop_readings", "probe_reading", "queue_reading"]
+__all__ = ["FAILING", "INSUFFICIENT", "OK", "READING_STATES", "READING_WORDS", "Reading", "Target",
+           "alive_reading", "declare", "health_reading", "loop_readings", "probe_reading",
+           "queue_reading"]
 
 OK = "ok"
 FAILING = "failing"
 INSUFFICIENT = "insufficient"
 READING_STATES = (OK, FAILING, INSUFFICIENT)
+#: The words the readers below write by themselves: every target knows them.
+READING_WORDS = frozenset({
+    "queued", "beat_age_s", "none", "reachable", "health_unreachable", "unconfirmed", "consecutive",
+    "failed_ticks", "error", "ok", "degraded", "axes", "answered", "read_failed"})
 
 _TARGET = re.compile(r"[a-z_]{1,40}")
 
@@ -32,7 +38,12 @@ _TARGET = re.compile(r"[a-z_]{1,40}")
 @dataclass(frozen=True)
 class Target:
     """One declared target. ``what``, ``who_acts`` and ``short`` (its name in a sentence) are read by a
-    PERSON, so each is ``{language: text}``; ``threshold`` is the ruler in words, for an admin view."""
+    PERSON, so each is ``{language: text}``; ``threshold`` is the ruler in words, for an admin view.
+
+    ``words`` is the vocabulary of its readings beyond :data:`READING_WORDS` (the states of a notebook,
+    the classes of its errors, the axes of a health payload) and ``subjects`` the names it can be about
+    (the background loops). A value outside the first is one fixed word and a name outside the second a
+    digest: neither is written as it came."""
 
     name: str
     what: "Mapping[str, str]"
@@ -42,14 +53,26 @@ class Target:
     close_after: int              #: ok readings in a row before it closes
     threshold: str = ""
     default_language: str = "en"
+    words: "Collection[str]" = ()
+    subjects: "Collection[str]" = ()
 
     def __post_init__(self) -> None:
+        if isinstance(self.subjects, str):
+            raise ValueError("subjects: a collection of names, not one text")
+        object.__setattr__(self, "words", declared_words(self.words) | READING_WORDS)
+        object.__setattr__(self, "subjects", frozenset(map(subject_name, self.subjects)))
         if not _TARGET.fullmatch(self.name) or self.name == "snapshot":
             raise ValueError("a target's name is written with a-z and _ (40 at most), and is not "
                              "'snapshot'")
         for runs in (self.open_after, self.close_after):
             if isinstance(runs, bool) or not isinstance(runs, int) or runs < 1:
                 raise ValueError("open_after and close_after are whole numbers of at least 1")
+
+    def told(self, reading: "Reading") -> "Reading":
+        """``reading`` as it may be stored, logged and sent: declared words, whole numbers and names."""
+        return Reading(reading.target, reading.state,
+                       subject=declared_name(reading.subject, self.subjects) if reading.subject else "",
+                       value=evidence(reading.value, declared_words(self.words)))
 
     def what_in(self, language: str) -> str:
         return str(pick(self.what, language, self.default_language))
@@ -72,7 +95,8 @@ def declare(*targets: Target) -> "Mapping[str, Target]":
 @dataclass(frozen=True)
 class Reading:
     """What one source says about one target right now. ``value`` keeps only the characters of counts,
-    states and class names; ``subject`` only those of a name."""
+    states and class names; ``subject`` only those of a name. What leaves the process is the narrower
+    :meth:`Target.told`."""
 
     target: str
     state: str
