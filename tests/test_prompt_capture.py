@@ -8,6 +8,7 @@ number and sentence is invented.
 from __future__ import annotations
 
 import ast
+import gc
 import logging
 import pathlib
 import re
@@ -132,8 +133,9 @@ def test_a_turn_with_no_voice_or_no_prompt_has_nothing_to_cut():
     def never(*a):
         raise AssertionError("asked for a section of nothing")
     assert _capture(PromptKeep(), flagged=True, ctx=SimpleNamespace(), voice_block=never) == {}
-    empty = _capture(None, flagged=True, ctx=_ctx(flagged=True, prompt=""), voice_block=never)
-    assert empty["prompt_context"] == ""
+    for nothing in ("", None):
+        ctx = _ctx(flagged=True, prompt=nothing)
+        assert _capture(None, flagged=True, ctx=ctx, voice_block=never)["prompt_context"] == ""
     bare = SimpleNamespace(superego_result=SimpleNamespace(prompt_text=PROMPT, adjustments=None))
     assert _capture(None, flagged=True, ctx=bare) == {}
 
@@ -179,6 +181,8 @@ def test_an_erasure_reaches_every_session_of_the_scope_and_no_other():
     assert keep.forget_scope(SC_A) == 2 and keep.forget_scope(SC_A) == 0
     assert keep.previous("a1", SC_A) is None and keep.previous("b1", SC_B) == (1, "a section")
     assert (keep.forget("b1"), keep.forget("b1")) == (1, 0)
+    keep.remember("b1", 2, "another section")              # forgotten means the owner too
+    assert keep.previous("b1", SC_B) is None
 
 
 def test_the_keep_is_bounded_by_use_and_so_is_its_index():
@@ -252,6 +256,14 @@ async def test_it_says_how_many_rows_it_changed_and_waits_the_interval(caplog):
     assert slept == [PC.SWEEP_INTERVAL_S]
 
 
+async def test_it_sleeps_on_the_loop_when_nobody_passes_a_sleep(monkeypatch):
+    slept: "list[float]" = []
+    monkeypatch.setattr("asyncio.sleep", _passes(1, slept))
+    with pytest.raises(_Stop):
+        await sweep_forever(_Conn, _sweep(0), interval_s=9)
+    assert slept == [9]
+
+
 async def test_consecutive_failures_become_an_error_and_one_good_pass_resets_them(caplog):
     boom = PermissionError
     ticks: list = []
@@ -284,10 +296,12 @@ async def test_a_connection_that_does_not_open_is_a_failed_pass_too(caplog):
 async def test_a_coroutine_factory_is_refused_loudly_instead_of_retried(caplog):
     async def connect():
         return _Conn()                                     # pragma: no cover — never awaited
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    with warnings.catch_warnings(record=True) as warned:
+        warnings.simplefilter("always")
         with caplog.at_level(logging.DEBUG), pytest.raises(TypeError, match="coroutine"):
             await sweep_forever(connect, _sweep())
+        gc.collect()
+    assert [w for w in warned if "never awaited" in str(w.message)] == []
     with pytest.raises(TypeError, match="object"):
         await sweep_forever(object, _sweep())
     assert caplog.messages == [], "it announced a rule that cannot run"
@@ -368,6 +382,14 @@ def test_the_cores_own_detector_and_section_fit_the_two_parameters():
                   detector=lambda: detect.default_detector()._patterns)
     assert got["prompt_context"].startswith(header) and WORDS in got["prompt_context"]
     assert "z@example.com" not in got["prompt_context"] and "MASKED]" in got["prompt_context"]
+
+
+def test_the_constants_a_host_builds_on():
+    """The flag and the slug are the core's words, and the keys are what a host's statement removes."""
+    assert (ENVELOPE_FLAG, PC.CONTEXT_BLOCK) == ("voice:json_unwrapped", "context")
+    assert CAPTURE_KEYS == ("prompt_context", "prompt_context_expires_at", "prompt_context_prev")
+    assert (PC.KEEP_MAX, PC.SWEEP_INTERVAL_S) == (200, 3600.0)
+    assert PC.log.name == "cogno_observability.prompt_capture"
 
 
 def test_every_name_the_module_offers_exists():

@@ -114,6 +114,8 @@ class PromptKeep:
         self._max = max_sessions
 
     def remember(self, session_id: str, turn_n: int, block: str, *, scope: str = "") -> None:
+        """Keep ``block`` as the session's last section. Pass ``scope`` always: a section kept without
+        one, under a session that already had an owner, stays under that owner."""
         if not session_id or not block:
             return
         self._by_session[session_id] = (turn_n, block)

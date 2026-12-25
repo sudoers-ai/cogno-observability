@@ -62,6 +62,12 @@ async def test_the_page_is_limit_and_offset_in_both_readers():
         assert [r.action for r in await read(limit=2, offset=3)] == ["act6", "act5"]
 
 
+async def test_a_page_nobody_sized_is_the_newest_hundred():
+    store = await _store(*(AuditEvent("acme", f"act{i}", created_at=float(i)) for i in range(103)))
+    for rows in (await store.recent("acme"), await store.recent_all()):
+        assert (len(rows), rows[0].action, rows[-1].action) == (100, "act102", "act3")
+
+
 async def test_recent_all_spans_tenants_and_the_counts_do_not_mix_them():
     store = await _store(AuditEvent("acme", "a", created_at=1.0),
                          AuditEvent("globex", "b", created_at=3.0),

@@ -230,6 +230,8 @@ def test_the_rules_edges(target, expected):
 def test_a_row_masks_only_the_parameters_it_names():
     both = AccessLogRedaction([SecretRoute("/t/{a}/p/{b}/q/{c}", path=("a", "c"))])
     assert both.redact("GET /t/1/p/2/q/3/r HTTP/1.1") == "GET /t/[a]/p/2/q/[c]/r HTTP/1.1"
+    first = AccessLogRedaction([SecretRoute("/t/{a}/p/{b}", path=("a",))])
+    assert first.redact("GET /t/1/p/2/q HTTP/1.1") == "GET /t/[a]/p/2/q HTTP/1.1"
 
 
 def test_a_table_that_masks_nothing_is_refused():
@@ -400,6 +402,26 @@ def test_a_line_of_another_logger_is_untouched(bare, caplog):
     logging.getLogger("somebody.else").info("event=x scope=%s", SCOPE)
     (record,) = [r for r in caplog.records if r.name == "somebody.else"]
     assert record.args == (SCOPE,)
+
+
+def test_the_loggers_are_the_ones_the_libraries_write_on():
+    """A filter holds only on the logger it is installed on, so a wrong name here is a leak and not a
+    typo. The HTTP client's are read off the installed library too."""
+    assert (ACCESS_LOGGER, RATE_LIMIT_LOGGER) == ("uvicorn.access", "cogno_sync.asgi")
+    assert HTTP_CLIENT_LOGGERS == (
+        "httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy",
+        "httpcore.socks")
+    pytest.importorskip("httpcore")
+    written_on = {n for n in logging.Logger.manager.loggerDict if n.startswith("httpcore.")}
+    assert "httpcore.connection" in written_on and written_on <= set(HTTP_CLIENT_LOGGERS)
+    assert MEMORY_LIBRARY_LOGGERS == (
+        "cogno_engram", "cogno_engram.hypnos", "cogno_engram.ingest", "cogno_engram.maintenance",
+        "cogno_engram.postgres", "cogno_engram.reranker", "cogno_engram.write_loss")
+
+
+def test_the_two_fixed_lines_say_which_library_and_nothing_else():
+    assert HTTP_CLIENT_LINE_UNREADABLE == "HTTP client line [redacted]"
+    assert MEMORY_LIBRARY_LINE_UNREADABLE == "memory library line [redacted]"
 
 
 def test_every_name_the_module_offers_exists():

@@ -9,6 +9,7 @@ readings apart: the file of the facts must not touch the cost record. Every trac
 from __future__ import annotations
 
 import ast
+import itertools
 import pathlib
 
 import pytest
@@ -238,6 +239,17 @@ def test_an_ego_that_ran_off_route_is_reported():
     assert compare_trace(trace).tokens == ["extra:ego", "extra:superego_judge"]
 
 
+def test_every_fact_comes_from_its_own_field():
+    trace = _trace(verdicts=(False,), held=True, committed=True, superego_blocked=True)
+    assert facts_from_trace(trace) == TurnFacts(
+        perceived=True, id_blocked=False, route="EGO", scope_blocked=True, judge_verdicts=(False,),
+        judge_attempts=2, judge_approved=False, held=True, committed=True)
+    trace["id"]["route"] = None
+    assert facts_from_trace(trace).route == ""
+    assert TurnFacts() == TurnFacts(perceived=False, id_blocked=False, scope_blocked=False,
+                                    judge_attempts=0, held=False, committed=False)
+
+
 def test_the_verdicts_are_ordered_by_the_field_and_not_by_the_list():
     trace = _trace(verdicts=(False, True))
     trace["judge"]["ledger"].reverse()
@@ -334,6 +346,16 @@ def test_the_divergence_alphabet_is_closed():
             assert rest in NODES
 
 
+def test_the_vocabulary_is_these_words():
+    """They are what a report counts by, and what the rows and the reports already written say."""
+    assert NODES == ("noumeno", "ner", "id", "superego_scope", "ego", "superego_judge",
+                     "superego_voice")
+    assert TERMINALS == ("voiced", "pii_blocked", "scope_blocked", "human_handoff")
+    assert OBSERVED_TERMINALS == ("voiced", "synthetic", "none")
+    assert VERDICTS == ("agree", "missing", "extra", "attempt", "undecidable")
+    assert UNREADABLE_REASONS == ("no_guards", "no_perception", "multi_run", "no_call_order")
+
+
 def test_every_terminal_has_a_prediction_and_every_reason_is_listed():
     assert set(TERMINAL_EXPECTS) == set(TERMINALS)
     assert set(TERMINAL_EXPECTS.values()) == set(OBSERVED_TERMINALS)
@@ -347,6 +369,27 @@ def test_a_cell_names_its_node_whichever_side_carries_it():
     assert Cell(VERDICT_AGREE, expected=Step("id"), observed=Step("id")).token() == ""
     assert Cell(VERDICT_EXTRA).token() == VERDICT_EXTRA
     assert set(VERDICTS) >= {VERDICT_AGREE, VERDICT_MISSING, VERDICT_EXTRA, VERDICT_UNDECIDABLE}
+
+
+def _longest_common(left: str, right: str) -> int:
+    """The longest common subsequence, by trying them all: slow, and shares nothing with the code."""
+    subsequences = {"".join(c) for n in range(len(right) + 1)
+                    for c in itertools.combinations(right, n)}
+    return max(n for n in range(len(left) + 1)
+               for c in itertools.combinations(left, n) if "".join(c) in subsequences)
+
+
+def test_the_alignment_never_reports_more_divergences_than_there_are():
+    """Every pair of short walks: the agreed cells are as many as a common subsequence can have, and
+    each step of each side appears once, in its own order."""
+    names = {"e": "ego", "j": "superego_judge"}
+    walks = ["".join(w) for n in range(5) for w in itertools.product("ej", repeat=n)]
+    for left, right in itertools.product(walks, walks):
+        observed = turn_graph.ObservedWalk([Step(names[c]) for c in right])
+        cells = align(ExpectedWalk([Step(names[c]) for c in left]), observed)
+        assert sum(c.verdict == VERDICT_AGREE for c in cells) == _longest_common(left, right)
+        assert [c.expected for c in cells if c.expected] == [Step(names[c]) for c in left]
+        assert [c.observed for c in cells if c.observed] == [Step(names[c]) for c in right]
 
 
 def test_align_and_the_exit_work_on_walks_built_by_hand():

@@ -56,15 +56,17 @@ def test_a_binding_stamps_the_digest_and_puts_everything_back():
     with bind_request(tenant="acme", identity=PERSON, channel="web", digest=digest):
         assert (tenant_var.get(), identity_var.get(), channel_var.get()) == (
             "acme", digest(PERSON), "web")
-        with bind_request(tenant="globex", digest=digest):
+        with bind_request(tenant="globex", channel="mail", digest=digest):
             assert (tenant_var.get(), identity_var.get(), channel_var.get()) == (
-                "globex", "guest", "cli")
-        assert tenant_var.get() == "acme"
+                "globex", "guest", "mail")
+        assert (tenant_var.get(), identity_var.get(), channel_var.get()) == (
+            "acme", digest(PERSON), "web")
     assert (tenant_var.get(), identity_var.get(), channel_var.get()) == before
 
 
-def test_an_empty_value_reads_a_name_and_never_a_blank():
-    with bind_request(tenant="", identity="", channel="", digest=digest):
+@pytest.mark.parametrize("given", [{}, {"tenant": "", "identity": "", "channel": ""}])
+def test_an_empty_value_reads_a_name_and_never_a_blank(given):
+    with bind_request(digest=digest, **given):
         assert (tenant_var.get(), identity_var.get(), channel_var.get()) == (
             "SYSTEM", "guest", "cli")
 
@@ -203,8 +205,13 @@ def test_a_process_owns_its_stderr_and_starts_with_the_ceilings(clean_logging):
         assert logging.getLogger(name).level == level == logging.WARNING
     (redaction,) = logging.getLogger("cogno_engram").filters
     assert redaction.digest is digest                      # type: ignore[attr-defined]
-    configure_process_logging(package_levels={"httpx": logging.ERROR})
-    assert logging.getLogger("httpx").level == logging.ERROR
+    text = configure_process_logging(package_levels={"httpx": logging.ERROR})
+    assert logging.getLogger("httpx").level == logging.ERROR and clean_logging.level == logging.INFO
+    assert text is handler, "the process already had its handler"
+
+
+def test_the_ceilings_name_the_packages_that_write_per_request():
+    assert set(DEPLOYMENT_PACKAGE_LEVELS) == {"cogno_synapse", "cogno_anima", "mcp", "httpx"}
 
 
 # ── the sinks ────────────────────────────────────────────────────────────────────────────────
@@ -314,6 +321,17 @@ def test_a_hosts_own_fact_rides_on_a_subclass_through_every_sink():
     FanOutMetricsSink(kept, NullMetricsSink()).record(event)
     assert kept.events == [event]
     assert _line(event) == _line(TurnEvent("acme", "s", route="EGO")), "the line names its own fields"
+
+
+def test_what_an_early_exit_leaves_unsaid():
+    """The defaults are the event of a turn that said nothing else: all of them, by name. A default
+    that moves changes what every early exit reports."""
+    row = turn_event_dict(TurnEvent("acme", "s"))
+    unsaid = {k: v for k, v in row.items() if v not in ("", 0, [], {})}      # 0 == 0.0 == False
+    assert unsaid == {"tenant_id": "acme", "session_id": "s", "ok": True, "model_source": "unknown",
+                      "judge_approved": None}
+    assert {k: v for k, v in vars(StageSample("ner")).items() if v not in ("", 0)} == {
+        "stage": "ner", "cost_usd": None, "embedding_cost_usd": None}
 
 
 def test_two_events_share_no_mutable_default():
