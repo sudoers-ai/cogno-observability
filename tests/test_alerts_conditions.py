@@ -224,6 +224,17 @@ async def test_without_a_pager_nothing_is_said(caplog):
     assert caplog.records == []
 
 
+async def test_a_pager_wired_without_a_switch_is_off(caplog):
+    pager = Door()
+    assert await alerts(delivery=pager).raise_alert("kiln_cold", tenant_id="t1") is True
+    assert pager.given == [] and said(caplog) == ["event=ops_alert_delivery_disabled kind=kiln_cold"]
+
+
+def test_the_deployment_is_its_own_id_whatever_is_around_it():
+    assert [TEXTS.of_the_deployment(Alert("van_lost", tenant_id=who)) for who in (
+        BOX, f" {BOX}\t", f"{BOX}-2", "t1", " ", "")] == [True, True, False, False, False, False]
+
+
 async def test_an_alert_with_nowhere_to_go_is_said(caplog):
     assert await alerts().raise_alert("kiln_cold", tenant_id="t1", detail="gas") is True
     assert [r.getMessage() for r in caplog.records] == [

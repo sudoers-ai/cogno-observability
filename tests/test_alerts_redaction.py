@@ -120,6 +120,19 @@ def test_the_token_of_another_bot_is_masked_in_the_clients_lines_too():
         assert MASK in found and "<mine>" not in found and HALF[::-1][:4] not in found
 
 
+@pytest.mark.parametrize("digits", [1, 2, 9, 10, 19, 20], ids=str)
+def test_in_a_path_an_id_of_any_length_is_a_bots(digits):
+    for rest in ("x", "xy", "x" * 40):
+        assert mask_tokens(f"/bot{'7' * digits}:{rest}/send") == f"/bot{MASK}/send"
+
+
+@pytest.mark.parametrize("digits, rest, is_one", [
+    (5, 16, True), (20, 16, True), (10, 60, True), (4, 16, False), (5, 15, False), (21, 16, False)], ids=str)
+def test_outside_a_path_a_token_has_an_id_and_a_long_half(digits, rest, is_one):
+    text = f"to {'7' * digits}:{'x' * rest}"
+    assert mask_tokens(text) == (f"to {MASK}" if is_one else text)
+
+
 class Unwritable:
     def __str__(self):
         raise Boom()

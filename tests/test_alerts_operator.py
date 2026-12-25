@@ -72,6 +72,14 @@ async def test_the_deployment_is_the_platforms_matter_only(about):
         assert send.given == []
 
 
+async def test_a_space_around_an_id_costs_no_page():
+    send = Door()
+    assert await by_operator(send).deliver(Alert("kiln_cold", tenant_id=" t1\n")) is True
+    assert await by_operator(send, platform_tenant=lambda: " home ").deliver(
+        Alert("van_lost", tenant_id=BOX)) is True
+    assert [given[:2] for given in send.given] == [("t1", "ana-1"), ("home", "root-1")]
+
+
 async def test_telling_every_operator_is_a_named_choice():
     send = Door(False, True)
     assert await by_operator(send, broadcast_deployment_alerts=True).deliver(Alert("van_lost", tenant_id=BOX)) is True

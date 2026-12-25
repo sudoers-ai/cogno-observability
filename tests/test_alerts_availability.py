@@ -139,6 +139,19 @@ def test_incidents_are_pairs_of_rows():
     assert LEDGER.next_k(rows, "oven", "", "2031-05-13") == 1
 
 
+def test_two_subjects_with_one_number_are_two_incidents_and_come_by_name():
+    rows = [row("loops", "b", 0, "down"), row("loops", "a", 1, "down"), row("loops", "a", 1, "recovered")]
+    assert [(i["subject"], i["k"], i["down"], i["recovered"]) for i in LEDGER.incidents(rows)] == [
+        ("a", 1, "delivered", "delivered"), ("b", 0, "delivered", None)]
+
+
+def test_one_number_of_two_subjects_is_not_one_incident():
+    rows = [row("loops", "a", 0, "down"), row("loops", "b", 0, "recovered")]
+    assert [(i["subject"], i["down"], i["recovered"]) for i in LEDGER.incidents(rows)] == [
+        ("a", "delivered", None), ("b", None, "delivered")]
+    assert LEDGER.open_incident(rows, "loops", "a")["k"] == 0
+
+
 def test_a_row_with_holes_is_read_and_the_first_instant_is_kept():
     hole = {"counter": "availability.oven#0.down", "day": None, "outcome": None, "facts": "text"}
     assert LEDGER.incidents([hole, {}, {"counter": None}]) == [
