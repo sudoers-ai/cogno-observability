@@ -1,0 +1,248 @@
+"""A bot token reaches no log line, no exception, no ``repr`` and no returned field."""
+
+from __future__ import annotations
+
+import copy
+import io
+import logging
+import pickle
+import urllib.parse
+
+import httpx
+import pytest
+
+from cogno_observability.access_log import HTTP_CLIENT_LOGGERS
+from cogno_observability.alerts import Alert, TelegramAlertDelivery, install_token_redaction
+from cogno_observability.alerts.redaction import (CLIENT_LOGGERS, COMPRESSED_HEADER_LOGGERS, MASK, Secret,
+                                                  TokenRedaction, checked_token, clean_value,
+                                                  mask_tokens, one_line, redact, token_forms)
+from alerts_fixtures import HALF, TEXTS, TOKEN, Boom
+
+URL = f"https://api.example.test/bot{TOKEN}/sendMessage"
+ONCE = urllib.parse.quote(TOKEN, safe="")
+SPELLINGS = [TOKEN, ONCE, ONCE.replace("%3A", "%3a"), urllib.parse.quote(ONCE, safe=""),
+             urllib.parse.quote(ONCE, safe="").replace("%253A", "%253a"), HALF]
+
+
+@pytest.fixture
+def written():
+    """Everything a root handler prints, tracebacks included, with the loggers put back at the end."""
+    names = [*CLIENT_LOGGERS, *COMPRESSED_HEADER_LOGGERS]
+    before = {n: (list(logging.getLogger(n).filters), logging.getLogger(n).level) for n in names}
+    out, root, level = io.StringIO(), logging.getLogger(), logging.getLogger().level
+    handler = logging.StreamHandler(out)
+    handler.setFormatter(logging.Formatter("%(name)s %(message)s"))
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    for name in names:
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    yield out
+    root.removeHandler(handler)
+    root.setLevel(level)
+    for name, (filters, was) in before.items():
+        logging.getLogger(name).filters[:] = filters
+        logging.getLogger(name).setLevel(was)
+
+
+def clean(text: str) -> bool:
+    return not any(spelling.lower() in text.lower() for spelling in SPELLINGS)
+
+
+def through(record_filter, *args, **extra):
+    record = logging.getLogger("t").makeRecord("httpx", 20, "f", 1, *args, **extra)
+    assert record_filter.filter(record) is True
+    return record
+
+
+# ── the pure half ───────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("spelling", SPELLINGS, ids=["raw", "once", "once-lower", "twice",
+                                                     "twice-lower", "half"])
+def test_every_spelling_is_one_the_redactor_knows(spelling):
+    assert spelling in token_forms(TOKEN)
+    assert redact(f"POST /bot{spelling}/x", TOKEN) == f"POST /bot{MASK}/x"
+
+
+def test_the_longest_spelling_goes_first_and_an_empty_secret_takes_nothing():
+    forms = token_forms(TOKEN)
+    assert list(map(len, forms)) == sorted(map(len, forms), reverse=True)
+    assert token_forms("") == () and redact("a line", "") == "a line"
+    assert token_forms("1:" + "a" * 15)[-1] != "a" * 15 and "a" * 16 in token_forms("1:" + "a" * 16)
+    assert "?" in redact(TOKEN + "?", TOKEN, "")
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS[:5], ids=["raw", "once", "once-lower", "twice",
+                                                         "twice-lower"])
+def test_a_token_nobody_named_is_recognised_by_its_shape(spelling):
+    for text in (f"POST https://h/bot{spelling}/send?x=1", f"said {spelling} and left"):
+        assert clean(mask_tokens(text)) and MASK in mask_tokens(text)
+    assert mask_tokens(f"/bot{spelling}/send") == f"/bot{MASK}/send"
+
+
+def test_a_short_one_is_a_token_in_a_path_and_a_time_is_not_one():
+    assert mask_tokens("/bot42:short/x") == f"/bot{MASK}/x"
+    for text in ("at 12:30", "count=100200300:3", "/bottle/x", "/bot/x", "id 100200300"):
+        assert mask_tokens(text) == text
+    assert mask_tokens(None) == ""
+
+
+class Unwritable:
+    def __str__(self):
+        raise Boom()
+
+
+def test_what_cannot_be_written_is_not_written():
+    assert mask_tokens(Unwritable()) == ""
+
+
+def test_a_value_stays_on_one_line_and_in_the_alphabet_of_counts():
+    assert one_line(f"a\nb\r\x1b[31m\u2028{TOKEN}") == f"a b [31m {MASK}"
+    assert clean_value(f"n=1 é/{TOKEN}") == "n=1 _token_"
+    assert clean_value("x" * 300) == "x" * 200 and clean_value(None) == "" and clean_value(0) == ""
+
+
+@pytest.mark.parametrize("token", ["", None, 7, "a" * 15, "a" * 257, "1:aaaaaaaaaaaaaaa/../x",
+                                   TOKEN + "\n", TOKEN + " "], ids=repr)
+def test_what_cannot_be_a_token_is_refused_and_never_quoted(token):
+    with pytest.raises(ValueError) as told:
+        checked_token(token)
+    assert not token or str(token).strip() not in str(told.value)
+    with pytest.raises(ValueError):
+        TokenRedaction(token)
+
+
+@pytest.mark.parametrize("length", [16, 256])
+def test_a_token_at_either_length_is_one(length):
+    assert checked_token("a" * length) == "a" * length
+
+
+def test_a_secret_is_read_by_name_only():
+    secret = Secret(TOKEN)
+    assert secret.reveal() == TOKEN
+    for text in (repr(secret), str(secret), f"{secret}", f"{secret:>40}", "%s" % secret, repr([secret])):
+        assert clean(text)
+    for take in (pickle.dumps, copy.copy, copy.deepcopy):
+        with pytest.raises(TypeError):
+            take(secret)
+    assert not hasattr(secret, "__dict__")
+
+
+# ── the filter ──────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("msg, args", [
+    (f"GET {URL}", ()), ("GET %s", (httpx.URL(URL),)), ("GET %(u)s %(n)d", ({"u": URL, "n": 3},)),
+    ("head %r", ([(b":path", f"/bot{TOKEN}/x".encode())],)), (httpx.URL(URL), ()),
+    ("%s:%s", tuple(TOKEN.split(":"))), ("%s" + HALF[8:], ("100200300:" + HALF[:8],))],
+    ids=["text", "argument", "mapping", "bytes", "not-text", "in-two-arguments", "across-the-seam"])
+def test_a_record_loses_the_token_wherever_it_is(msg, args):
+    record = through(TokenRedaction(TOKEN), msg, args, None)
+    assert clean(record.getMessage()) and clean(repr(vars(record))) and MASK in record.getMessage()
+
+
+def test_a_record_without_it_is_the_same_record():
+    args = (3, 2.5, "text", None)
+    record = through(TokenRedaction(TOKEN), "%d %s %s %s", args, None)
+    assert record.args == args and record.getMessage() == "3 2.5 text None"
+
+
+def failed():
+    try:
+        raise RuntimeError(f"for url {URL}")
+    except RuntimeError as exc:
+        return type(exc), exc, exc.__traceback__
+
+
+def test_the_traceback_the_stack_and_the_extras_lose_it_too():
+    record = through(TokenRedaction(TOKEN), "failed", (), failed(), sinfo=f"stack {URL}",
+                     extra={"url": URL, "n": 4})
+    assert clean(logging.Formatter("%(message)s %(url)s").format(record)) and record.n == 4
+    assert record.exc_info is None and "RuntimeError" in record.exc_text
+    kept = through(TokenRedaction(TOKEN), "failed", (), (ValueError, ValueError("x"), None))
+    assert kept.exc_info is not None
+    cached = logging.makeLogRecord({"msg": "m", "exc_text": URL})
+    TokenRedaction(TOKEN).filter(cached)
+    assert clean(cached.exc_text)
+
+
+@pytest.mark.parametrize("msg, args", [("%s %s", (Unwritable(), URL)), (URL + " %d", ("x",)),
+                                       ("%s", (URL, URL))], ids=["unwritable", "wrong-type", "too-many"])
+def test_a_record_that_cannot_be_read_becomes_a_fixed_line(msg, args):
+    record = through(TokenRedaction(TOKEN), msg, args, failed(), sinfo=URL, extra={"url": URL})
+    assert record.getMessage() == "HTTP client line [redacted]"
+    assert clean(repr(vars(record))) and record.args == () and not hasattr(record, "url")
+    assert (record.exc_info, record.exc_text, record.stack_info) == (None, None, None)
+
+
+def test_it_is_on_every_logger_once_per_token(written):
+    assert set(HTTP_CLIENT_LOGGERS) < set(CLIENT_LOGGERS)
+    other = "9" + TOKEN
+    logging.getLogger("httpx").addFilter(logging.Filter())             # somebody else's stays
+    for token in (TOKEN, TOKEN, other):
+        install_token_redaction(token)
+    for name in CLIENT_LOGGERS:
+        mine = [f for f in logging.getLogger(name).filters if isinstance(f, TokenRedaction)]
+        assert [f.guards(TOKEN) for f in mine] == [True, False]
+        assert clean(repr([vars(f) for f in mine]))
+        logging.getLogger(name).debug("to %s", URL)
+    for name in COMPRESSED_HEADER_LOGGERS:
+        assert len(logging.getLogger(name).filters) == 1
+        logging.getLogger(name).debug("Encoding %s", "huffman bytes of the path")
+    assert clean(written.getvalue()) and "huffman" not in written.getvalue()
+    assert written.getvalue().count("HTTP client line [redacted]") == 2
+
+
+# ── the real client, on a transport that answers ────────────────────────────────────────────
+def pager(handler, **more):
+    def client(timeout):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
+    return TelegramAlertDelivery(TEXTS, token=TOKEN, chat_id="chat-7", client_factory=client,
+                                 cooldown_s=60, timeout_s=1, **more)
+
+
+async def test_the_clients_own_line_on_a_send_that_WORKED(written):
+    seen = []
+    accepted = await pager(lambda r: seen.append(str(r.url)) or httpx.Response(200)).deliver(
+        Alert("kiln_cold"))
+    assert accepted is True and seen == [f"https://api.telegram.org/bot{TOKEN}/sendMessage"]
+    assert "httpx HTTP Request: POST https://api.telegram.org/bot[token]/sendMessage" in written.getvalue()
+    assert clean(written.getvalue())
+
+
+def quoting(request):
+    httpx.Response(401, request=request).raise_for_status()
+
+
+def unreachable(request):
+    raise httpx.ConnectError(f"no route to {request.url}", request=request)
+
+
+def strange(request):
+    raise httpx.InvalidURL(f"bad {request.url}")
+
+
+@pytest.mark.parametrize("handler, error, status", [
+    (quoting, "HTTPStatusError", "401"), (unreachable, "ConnectError", "-"),
+    (strange, "InvalidURL", "-")], ids=["status", "network", "url"])
+async def test_an_error_that_quotes_the_url_is_a_class_and_a_status(written, handler, error, status):
+    delivery = pager(handler)
+    assert await delivery.deliver(Alert("kiln_cold")) is False
+    assert await delivery.send_notice("hello") is False
+    lines = [line.split(" ", 1)[1] for line in written.getvalue().splitlines()
+             if line.startswith("cogno_observability")]
+    assert lines == [f"event=ops_alert_delivery_failed kind=kiln_cold error={error} status={status}",
+                     f"event=ops_notice_failed error={error} status={status}"]
+    assert clean(written.getvalue())
+
+
+async def test_the_object_shows_neither_its_token_nor_its_chat(written):
+    delivery = pager(lambda r: httpx.Response(200), api_base="https://bots.example.test/")
+    for text in (repr(delivery), str(delivery), repr(vars(delivery)), f"{delivery}"):
+        assert clean(text) and "chat-7" not in text and "bots.example" not in text
+    for take in (pickle.dumps, copy.deepcopy):
+        with pytest.raises(Exception) as told:
+            take(delivery)
+        assert clean(str(told.value))
+
+
+def test_an_alert_never_holds_one():
+    alert = Alert("kiln_cold", f"for url {URL}\nnext", f"t {TOKEN}")
+    assert clean(repr(alert)) and "\n" not in alert.detail and clean(alert.tenant_id)
+    assert clean(Alert(f"/bot{TOKEN}/x").kind)

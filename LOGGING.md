@@ -71,3 +71,33 @@ It reads, so it writes one line, and only when the host's read of the rows faile
 
 `tests/test_logging_catalogue.py` reads the tables of this file and the package's own source, and
 compares them in both directions.
+
+## What the alerts write
+
+An alert that could not be delivered is a line, never an exception. A company and an operator go as the
+digest the host passes, `-` without one; an error is its CLASS. No line carries a text a person reads, a
+token, a chat or an address.
+
+| Logger | Event | Level |
+|---|---|---|
+| `cogno_observability.alerts.conditions` (or the logger the host passes) | `ops_alert`: the kind, the evidence and the remedy | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_undeclared`: no table declares the kind; it was raised all the same | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink, the emission point or the caller's alerter raised | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_delivery_disabled`: a pager is wired and its switch is off | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_delivery_failed` / `ops_alert_operator_delivery_failed`: a delivery raised | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_outward_armed`: at the start, a pager can reach a person | INFO |
+| `cogno_observability.alerts.conditions` | `ops_alert_outward_wired_but_disabled` / `ops_alert_outward_enabled_but_unconfigured` / `ops_alert_transport_build_failed`: at the start, it cannot | WARNING |
+| `cogno_observability.alerts.telegram` | `ops_alert_delivery_refused` / `ops_notice_refused`: the carrier's HTTP status | WARNING |
+| `cogno_observability.alerts.telegram` | `ops_alert_delivery_failed` / `ops_notice_failed`: the class and the status | WARNING |
+| `cogno_observability.alerts.telegram` | `ops_alert_transport_half_configured`: which of the two settings is missing | WARNING |
+| `cogno_observability.alerts.operator` | `ops_alert_delivered`: one per operator, with the outcome | INFO when delivered, WARNING otherwise |
+| `cogno_observability.alerts.operator` | `ops_alert_operator_delivery_failed` / `ops_alert_operator_unresolved` / `ops_alert_delivered_audit_failed`: the delivery, the store or the audit row failed | WARNING |
+| `cogno_observability.alerts.operator` | `ops_condition_fallback` / `ops_condition_operator_unread`: the platform has no operator, or it could not be read | WARNING |
+| `cogno_observability.alerts.availability` | `availability_started`: the interval, and whether notices leave | INFO |
+| `cogno_observability.alerts.availability` | `availability_source_failed` / `availability_undeclared`: a source raised, or read something no target declares | WARNING |
+| `cogno_observability.alerts.availability` | `availability_ledger_unreadable` / `availability_unrecorded`: the rows could not be read, or a notice could not be written | WARNING |
+| `cogno_observability.alerts.availability` | `availability_tick_failed` / `availability_snapshot_failed` / `availability_hook_failed`: a pass, the snapshot or a hook of the host raised | WARNING |
+| `cogno_observability.alerts.availability` | `availability_read_failed` / `availability_bad_interval` / `counted_notice_failed`: a live read, a setting or a counted notice | WARNING |
+
+`alerts.redaction` writes no line. It rewrites the HTTP client's, and one it cannot rewrite reads
+`HTTP client line [redacted]`.
