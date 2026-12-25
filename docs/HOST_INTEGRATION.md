@@ -279,12 +279,12 @@ floors and the thresholds of the deployment.
 turns, coverage = await collect(
     sessions, tenant_id, outcomes=outcomes, tz=tenant_zone,
     skip_scope=lambda scope: scope in internal_scopes,      # must answer False for a scope to be read
-    stamps=stamps_reader(connect_read_only))                # a function that opens YOUR connection
+    stamps=stamps_reader(open_connection))                # a function that opens YOUR connection
 doc = report(turns, coverage, outcomes=outcomes, ceilings=CEILINGS, since=since, until=until,
              tz_name=str(tenant_zone))
 ```
 
-* `connect_read_only()` is an async context manager over a PostgreSQL connection whose transactions are
+* `open_connection()` is an async context manager over a PostgreSQL connection whose transactions are
   read-only. The package asks it, and reads nothing when the answer is not "on".
 * Without `stamps` no trace is trusted, and every pair is counted under `no_witness`.
 * `AlertThresholds.max_exact_turns` bounds the work a stored document can ask for, 5000 turns by default.
