@@ -96,6 +96,8 @@ Condition("queue_stuck", what=…, who_acts=…, detected_at=("worker:watch",),
 * **A name nobody declared** (the kind of an alert, the subject of a reading, a target) is written as
   `undeclared_` and eight digits of its SHA-256. The alert still leaves, two of them stay two, and whoever
   wrote the code can tell which it is. Declare the subjects of a target in `Target.subjects`.
+* **What is neither text nor a whole number is `undeclared`.** Its type is read first and nothing is asked of the
+  object, so one that raises when it is compared or written costs its evidence, and not the alert.
 * An `Alert` built by hand is reduced too: it takes the condition's `words`.
 
 **`verbatim_detail=True` is dangerous.** It keeps the caller's text, whatever it holds, in the log and in the

@@ -254,9 +254,12 @@ def evidence(value: Any, words: "AbstractSet[str]" = frozenset()) -> str:
     the name they came under kept."""
     if type(value) is int:
         return str(value) if -1000 < value < 1000 else UNDECLARED
-    if value is None or value == "":
+    if value is None:
         return ""
-    if not isinstance(value, str) or len(value) > _MAX_READ:
+    if not issubclass(type(value), str):           # its type, before anything the object itself answers
+        return UNDECLARED
+    value = str.__str__(value)                     # the text, whatever a subclass of it answers
+    if len(value) > _MAX_READ:
         return UNDECLARED
     words = words - {UNDECLARED}                   # it names nothing, whoever wrote it
     said = _GROUPS.sub(lambda found: UNDECLARED if found[1] else found[0], value).split()

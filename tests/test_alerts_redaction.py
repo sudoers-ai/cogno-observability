@@ -9,17 +9,18 @@ import pathlib
 import pickle
 import re
 import urllib.parse
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
 from cogno_observability.access_log import HTTP_CLIENT_LOGGERS
-from cogno_observability.alerts import Alert, TelegramAlertDelivery, install_token_redaction
+from cogno_observability.alerts import Alert, Alerts, TelegramAlertDelivery, install_token_redaction
 from cogno_observability.alerts.redaction import (CLIENT_LOGGERS, COMPRESSED_HEADER_LOGGERS, MASK, Secret,
                                                   TokenRedaction, checked_token, clean_value,
                                                   declared_name, evidence, mask_tokens, one_line, redact,
                                                   token_forms)
-from alerts_fixtures import HALF, TEXTS, TOKEN, Boom
+from alerts_fixtures import BOX, CONDITIONS, HALF, KILN, TEXTS, TOKEN, Boom, Door
 
 URL = f"https://api.example.test/bot{TOKEN}/sendMessage"
 ONCE = urllib.parse.quote(TOKEN, safe="")
@@ -220,6 +221,33 @@ def test_one_number_that_nothing_names_is_kept_alone_and_short():
                                    "queued=0 state=-", "queued=-12 axes=disk,db"])
 def test_a_number_its_word_names_is_as_it_was_written(value):
     assert evidence(value, WORDS) == value
+
+
+def broken(*_given):
+    raise RuntimeError("somebody else's words")
+
+
+class Odd:
+    """Whatever is asked of it, it raises."""
+    __eq__ = __ne__ = __len__ = __str__ = __repr__ = __bool__ = __hash__ = broken
+    __class__ = property(broken)
+
+
+class OddText(str):
+    """A text by its type, and by nothing else it answers."""
+    __eq__ = __ne__ = __len__ = __str__ = __repr__ = __bool__ = split = broken
+    __hash__ = str.__hash__
+
+
+@pytest.mark.parametrize("value, kept", [
+    (Odd(), "undeclared"), (OddText("gas n=3"), "gas n=3"), (OddText("hunter2"), "undeclared"), (OddText(""), ""),
+    (Mock(spec=str), "undeclared")], ids=["object", "text", "free-text", "empty-text", "one-that-says-it-is-text"])
+async def test_a_value_that_raises_when_it_is_looked_at_does_not_cost_the_alert(value, kept, caplog):
+    assert evidence(value, KILN) == kept
+    sink = Door()
+    one = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, sinks=[sink])
+    assert await one.raise_alert("kiln_cold", tenant_id="t1", detail=value) is True
+    assert [alert.detail for (alert,) in sink.given] == [kept] and caplog.records == []
 
 
 def test_evidence_is_cut_between_items():
