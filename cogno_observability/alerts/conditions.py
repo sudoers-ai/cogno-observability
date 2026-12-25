@@ -168,13 +168,15 @@ class Alert:
 
 @dataclass(frozen=True)
 class AlertFrame:
-    """The words around a condition, in one language."""
+    """The words around a condition, in one language. ``companies`` heads a message that stands for every
+    company of its condition (the pager's), and ``unnamed`` one about a single company with no name."""
 
     head: str = "ALERT · {company}"
     remedy: str = "→ {who_acts}"
     platform: str = "the platform"
     unnamed: str = "this company"
     unknown: str = "(unrecognised condition)"
+    companies: str = "one or more companies"
 
 
 class AlertTexts:
@@ -182,8 +184,8 @@ class AlertTexts:
 
     Simple words in the reader's language: what happened, then the remedy. It carries no event name, no
     internal id and no ``detail``: those are for the log line. A company whose name is not known is
-    "this company" and never its id. ``max_chars`` is the carrier's own limit unless a shorter one is
-    given."""
+    "this company" and never its id, and a message for several is about "one or more companies".
+    ``max_chars`` is the carrier's own limit unless a shorter one is given."""
 
     def __init__(self, conditions: "Mapping[str, Condition]", *, deployment_id: str,
                  frames: "Optional[Mapping[str, AlertFrame]]" = None, default_language: str = "en",
@@ -208,10 +210,13 @@ class AlertTexts:
         Total."""
         return declared_name(getattr(alert, "kind", ""), self.conditions)
 
-    def render(self, alert: Alert, language: str = "", *, tenant_name: str = "") -> str:
-        """Pure: the language and the name are resolved by whoever delivers."""
+    def render(self, alert: Alert, language: str = "", *, tenant_name: str = "",
+               shared: bool = False) -> str:
+        """Pure: the language and the name are resolved by whoever delivers. ``shared`` is a message that
+        stands for the alerts of other companies too: it names none, and says so."""
         frame = pick(self._frames, language, self.default_language)
-        company = (frame.platform if self.of_the_deployment(alert) else tenant_name or frame.unnamed)
+        company = (frame.platform if self.of_the_deployment(alert) else frame.companies if shared
+                   else tenant_name or frame.unnamed)
         lines = [fill(frame.head, company=company)]
         condition = self.conditions.get(alert.kind)
         if condition is None:
@@ -230,9 +235,9 @@ def of_the_deployment(alert: Alert, deployment_id: str) -> bool:
 def group_of(alert: Alert, conditions: "Mapping[str, Condition]", deployment_id: str) -> "Tuple[bool, str]":
     """What makes two alerts one page: the condition, and whether it is the deployment's or a company's.
 
-    The companies are one group, because one page says it for all of them. The deployment is another: "a
-    company lost its provider" is not "the platform did". The kinds no table declares are one, because their
-    message is the same one."""
+    The companies are one group, because one page says it for all of them, and says that it does. The
+    deployment is another: "a company lost its provider" is not "the platform did". The kinds no table
+    declares are one, because their message is the same one."""
     return (of_the_deployment(alert, deployment_id),
             alert.kind if alert.kind in conditions else UNDECLARED)
 

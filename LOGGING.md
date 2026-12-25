@@ -100,6 +100,7 @@ exception, a chat, an address or a token.
 | `cogno_observability.alerts.conditions` | `ops_alert_outward_armed`: at the start, a pager can reach a person | INFO |
 | `cogno_observability.alerts.conditions` | `ops_alert_outward_wired_but_disabled` / `ops_alert_outward_enabled_but_unconfigured` / `ops_alert_transport_build_failed`: at the start, it cannot | WARNING |
 | `cogno_observability.alerts.telegram` | `ops_alert_delivery_refused` / `ops_notice_refused`: the carrier's HTTP status | WARNING |
+| `cogno_observability.alerts.telegram` | `ops_alert_delivery_held`: another page had said this condition; the kind, the company as a digest, and how many were held since the start | WARNING |
 | `cogno_observability.alerts.telegram` | `ops_alert_delivery_failed` / `ops_notice_failed`: the class and the status | WARNING |
 | `cogno_observability.alerts.telegram` | `ops_alert_transport_half_configured`: which of the two settings is missing | WARNING |
 | `cogno_observability.alerts.operator` | `ops_alert_delivered`: one per operator, with the outcome | INFO when delivered, WARNING otherwise |

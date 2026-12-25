@@ -120,8 +120,8 @@ def test_the_page_of_a_company_does_not_hold_the_one_of_the_deployment(first, th
         work = [one.raise_alert(kind, tenant_id=who) for who in (first, then, "t2", "t3")]
         assert (await asyncio.gather(*work) if at_once else [await each for each in work]) == [True] * 4
     timed(go())
-    assert sorted(text.split("\n")[0] for text in carrier.texts) == ["Pottery · the platform",
-                                                                     "Pottery · this company"]
+    assert sorted(text.split("\n")[0] for text in carrier.texts) == ["Pottery · one or more companies",
+                                                                     "Pottery · the platform"]
 
 
 def test_a_page_of_a_company_does_not_say_that_the_deployment_was_told():
@@ -160,7 +160,9 @@ def test_a_page_that_hangs_costs_its_own_time_and_the_next_is_sent(caplog):
     carrier = Carrier("hang")
     assert raised(carrier, 50, at_once=True, within_s=10) == [] and (carrier.took, carrier.asked) == (1, 2)
     assert [r.getMessage() for r in caplog.records] == [
-        "event=ops_alert_delivery_failed kind=kiln_cold error=TimeoutError status=-"]
+        "event=ops_alert_delivery_failed kind=kiln_cold error=TimeoutError status=-"] + [
+        f"event=ops_alert_delivery_held kind=kiln_cold tenant=- held={n} — another page had said it"
+        for n in range(1, 49)]
 
 
 def test_when_every_page_hangs_the_callers_wait_what_they_were_told_and_it_is_said_once():

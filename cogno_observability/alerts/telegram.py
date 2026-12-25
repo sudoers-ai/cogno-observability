@@ -15,8 +15,9 @@ the BODY of an answer is never read: a provider's free text lives there.
 one provider in one minute are ten audit rows and one page. While a page is on its way the others of its
 condition wait to learn how it ended; when it was not taken, for whatever reason, the next of them is sent
 (:mod:`~cogno_observability.alerts.grouped`). The companies are one group and the deployment another: the
-page of a company does not hold the deployment's own. The kinds no table declares are one: their message is
-the same one.
+page of a company does not hold the deployment's own. That page reads "one or more companies", because the
+company that raised it need not be the only one, and each alert it held is a line. The kinds no table
+declares are one: their message is the same one.
 
 **A page has ``timeout_s`` and no more**, whatever the client does. One whose answer never came may have
 been taken all the same, and the next is sent: read twice is better than not at all.
@@ -28,9 +29,10 @@ import logging
 from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
+from cogno_observability.access_log import Digest
 from cogno_observability.alerts.bounded import attempt, within
-from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds
-from cogno_observability.alerts.grouped import OneOfMany
+from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds, shown
+from cogno_observability.alerts.grouped import HELD, OneOfMany
 from cogno_observability.alerts.redaction import (MASK, Secret, checked_token, install_token_redaction,
                                                   mask_tokens, redact)
 from cogno_observability.exc_log import error_class, http_status
@@ -66,6 +68,7 @@ class TelegramAlertDelivery:
     * ``language_of()`` answers the language of whoever reads this chat; without it, or when it fails,
       the texts' default. A page never fails for want of a language, so the answer has a quarter of
       ``timeout_s``;
+    * ``digest(id)`` is how a line about an alert that was held shows its company, ``-`` without one;
     * ``allow_http=True`` accepts an address without TLS, and the token then crosses the network in the
       clear: for a bot API server on the same machine."""
 
@@ -73,7 +76,8 @@ class TelegramAlertDelivery:
                  client_factory: "Callable[..., Any]", cooldown_s: float, timeout_s: float,
                  api_base: str = DEFAULT_API_BASE, allow_http: bool = False,
                  language_of: "Optional[Callable[[], Awaitable[str]]]" = None,
-                 now: "Optional[Callable[[], float]]" = None, marker: str = MASK) -> None:
+                 now: "Optional[Callable[[], float]]" = None, marker: str = MASK,
+                 digest: "Optional[Digest]" = None) -> None:
         if not str(chat_id or "").strip():
             raise ValueError("a transport with no chat would fail on its first alert, at the worst "
                              "moment")
@@ -83,7 +87,7 @@ class TelegramAlertDelivery:
         self._texts = texts
         self._client_factory = client_factory
         self._timeout = positive_seconds("timeout_s", timeout_s)
-        self._language_of = language_of
+        self._language_of, self._digest = language_of, digest
         self._pages = OneOfMany(positive_seconds("cooldown_s", cooldown_s), _PATIENCE * self._timeout, now)
         install_token_redaction(token, marker=marker)
 
@@ -107,9 +111,13 @@ class TelegramAlertDelivery:
     async def deliver(self, alert: Alert) -> int:
         """Was it accepted by the carrier? ``False`` is a page the carrier refused, or a call that failed.
         :data:`~cogno_observability.alerts.grouped.HELD`, which is false too, is one that another page had
-        said: it is not lost, and there is nothing to send again."""
+        said: it is not lost, there is nothing to send again, and it is a line with how many there were."""
         try:
-            return await self._pages.send(self._texts.group_of(alert), lambda: self._page(alert))
+            answer = await self._pages.send(self._texts.group_of(alert), lambda: self._page(alert))
+            if answer is HELD:
+                log.warning("event=ops_alert_delivery_held kind=%s tenant=%s held=%s — another page had said it",
+                            self._texts.kind_of(alert), shown(self._digest, alert.tenant_id), self._pages.held)
+            return answer
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_delivery_failed kind=%s error=%s status=%s",
                         self._texts.kind_of(alert), error_class(exc), http_status(exc))
@@ -117,7 +125,7 @@ class TelegramAlertDelivery:
 
     async def _page(self, alert: Alert) -> bool:
         async def said() -> "tuple[bool, int]":
-            return await self._post(self._texts.render(alert, await self._language()))
+            return await self._post(self._texts.render(alert, await self._language(), shared=True))
         accepted, status = await within(said, self._timeout)
         if not accepted:
             log.warning("event=ops_alert_delivery_refused kind=%s status=%s", self._texts.kind_of(alert),

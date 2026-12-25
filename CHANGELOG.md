@@ -42,16 +42,19 @@
     `within_s`: a destination that hangs or breaks neither delays nor silences another. A caller that is
     cancelled leaves at once, and the alert is still written and told.
   - The evidence of an alert is the words its condition declares and the whole numbers they name. Anything
-    else, a telephone number and a code included, is one fixed word in the log, in the audit trail and in the notice. `verbatim_detail=True` keeps the caller's
-    text, is dangerous, and is off.
+    else, a telephone number and a code included, is one fixed word in the log, in the audit trail and in
+    the notice. `verbatim_detail=True` keeps the caller's text, is dangerous, and is off.
   - An alert is about one company, or about the deployment under the id the host reserved for it: an empty
     id is refused. One about the deployment goes to the platform's operator only, unless
     `broadcast_deployment_alerts=True`. When nobody is named, a line says so. The conditions nobody declared
     read the same, so an operator is told them once.
   - `TelegramAlertDelivery` carries an alert to a chat, one page per condition and wait, however many
-    companies raise it at the same moment: while one is on its way the others wait, and when it was not taken
-    the next is sent. The companies share a page, and the deployment has its own. `on_undelivered` is called once, with how many, when none was, and never for one that was held. The HTTP clients' own lines lose the bot token, whole or cut, and
-    a line that cannot be rewritten is replaced.
+    companies raise it at the same moment: while one is on its way the others wait, and when it was not
+    taken the next is sent. The companies share a page, which reads "one or more companies"
+    (`AlertFrame.companies`), and the deployment has its own. Each alert a page held is a line,
+    `ops_alert_delivery_held`, with the count and the company as the host's `digest`. `on_undelivered` is
+    called once, with how many, when none was, and never for one that was held. The HTTP clients' own lines
+    lose the bot token, whole or cut, and a line that cannot be rewritten is replaced.
   - `AvailabilityMonitor` turns readings into incidents, each told once with its recovery, over rows the
     host stores: a restart adopts what is open. Every source, read and notice has its own time, and what a
     source that did not answer speaks for is `unmeasured`, never the last thing it said.

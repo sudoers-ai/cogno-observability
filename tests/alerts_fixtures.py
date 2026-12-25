@@ -22,7 +22,8 @@ CONDITIONS = {
 KILN = CONDITIONS["kiln_cold"].words
 FRAMES = {"en": AlertFrame(head="Pottery · {company}"),
           "fr": AlertFrame(head="Poterie · {company}", platform="la plateforme",
-                           unnamed="cette entreprise", unknown="(inconnu)")}
+                           unnamed="cette entreprise", unknown="(inconnu)",
+                           companies="une ou plusieurs entreprises")}
 TEXTS = AlertTexts(CONDITIONS, deployment_id=BOX, frames=FRAMES, max_chars=300)
 
 

@@ -9,7 +9,8 @@ from types import SimpleNamespace as Row
 
 import pytest
 
-from cogno_observability.alerts import HELD, Alert, Alerts, TelegramAlertDelivery, configured_transport
+from cogno_observability.alerts import (HELD, Alert, Alerts, AlertTexts, TelegramAlertDelivery,
+                                        configured_transport)
 from alerts_fixtures import BOX, CONDITIONS, TEXTS, TOKEN, Boom, Clock, Door, timed
 
 
@@ -61,6 +62,43 @@ async def test_the_request():
     assert client.sent == [("POST", f"https://api.telegram.org/bot{TOKEN}/sendMessage", {
         "chat_id": "chat-7", "text": "Poterie · la plateforme\nLe four est froid.\n→ Rallumez-le."})]
     assert client.timeouts == [4.0]
+
+
+@pytest.mark.parametrize("language, text", [
+    ("en", "Pottery · one or more companies\nThe kiln went cold.\n→ Light it again."),
+    ("fr", "Poterie · une ou plusieurs entreprises\nLe four est froid.\n→ Rallumez-le.")])
+async def test_the_page_of_a_company_stands_for_every_company(language, text):
+    async def reader():
+        return language
+    client = Client()
+    assert await pager(client, language_of=reader).deliver(Alert("kiln_cold", tenant_id="t1")) is True
+    assert client.sent[0][2]["text"] == text
+    plain = AlertTexts(CONDITIONS, deployment_id=BOX).render(Alert("x", tenant_id="t1"), shared=True)
+    assert plain == "ALERT · one or more companies\n(unrecognised condition)"
+
+
+@pytest.mark.parametrize("digest, shown", [(lambda v: f"#{v}", "#t2"), (None, "-")], ids=["digest", "none"])
+async def test_a_day_of_two_companies_is_one_page_a_wait_and_a_line_for_the_other(digest, shown, caplog):
+    """The same two fail all day, and the first is always the first: no page is about the second alone."""
+    clock, client, told = Clock(), Client(), []
+    one = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=1800, now=clock, armed=lambda: True,
+                 delivery=pager(client, clock, cooldown_s=1800, digest=digest),
+                 on_undelivered=lambda *lost: told.append(lost))
+    for clock.at in range(0, 24 * 3600, 60):
+        for who in ("t1", "t2"):
+            await one.raise_alert("kiln_cold", tenant_id=who)
+    assert [c[2]["text"].split("\n")[0] for c in client.sent] == ["Pottery · one or more companies"] * 48
+    assert [r.getMessage() for r in caplog.records] == [
+        f"event=ops_alert_delivery_held kind=kiln_cold tenant={shown} held={n} — another page had said it"
+        for n in range(1, 49)] and told == []
+
+
+async def test_the_line_of_a_page_that_was_held_names_no_kind_nobody_declared(caplog):
+    one = pager(Client())
+    for text in ("somebody wrote this", "and this"):
+        await one.deliver(Alert(text, tenant_id="t1"))
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("event=ops_alert_delivery_held kind=undeclared_") and "this" not in line.split(" — ")[0]
 
 
 async def test_a_page_never_fails_for_want_of_a_language():

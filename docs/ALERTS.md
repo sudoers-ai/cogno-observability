@@ -58,6 +58,9 @@ A client the host builds on another library logs under another name: call
   it to every tenant's operator: each customer then learns of a state of the machine.
 * A company's name is shown only to that company. An alert about a company whose name is unknown says "this
   company", never its id.
+* **The pager's page stands for every company of its condition, and says so**: "ALERT · one or more companies",
+  then what happened and who acts. It names none, and the company that raised it need not be the only one. The
+  words are `AlertFrame.companies`: write them in every language of your frames.
 * The evidence (`detail`) is never in the message a person reads.
 * A delivery counts as accepted only when it answers `True`. Accepted means the carrier took it, not that
   somebody read it.
@@ -141,6 +144,10 @@ runs on the loop can end it.
 * **Fifty companies that lose one provider at the same moment are one page, and it is one that was TAKEN.**
   While a page is on its way the others of its condition wait to learn how it ended: taken, and they are held;
   refused, failed or cut short, and the next of them is sent, until one is taken or each has tried.
+* **What a page holds is a line, never a silence**: `ops_alert_delivery_held`, one for each alert, with the kind,
+  the company as `digest` answers it and how many were held since the start. The key of the wait has no company
+  on purpose. Two companies that fail all day are one page per wait, always raised by the first of them, and the
+  second is in the lines, in the sinks and in the messages of its own operator.
 * **The companies are one group and the deployment is another.** One page of a company and one of the
   deployment's own are two, for the same condition and at the same moment: they are two facts.
 
