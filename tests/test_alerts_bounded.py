@@ -235,4 +235,4 @@ async def test_an_alerter_that_cannot_be_asked_is_a_line(caplog):
         def raise_alert(self):
             raise Boom()
     assert await raise_if_wired(Odd(), "kiln_cold", tenant_id="t1") is False
-    assert said(caplog) == ["event=ops_alert_seam_failed kind=kiln_cold error=Boom"]
+    assert said(caplog) == ["event=ops_alert_seam_failed kind=undeclared_1618ace8 error=Boom"]

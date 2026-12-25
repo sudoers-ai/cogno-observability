@@ -342,6 +342,11 @@ class Alerts:
         #: How many alerts the latch swallowed.
         self.suppressed = 0
 
+    @property
+    def conditions(self) -> "Mapping[str, Condition]":
+        """The table this alerter was built with."""
+        return self._conditions
+
     def _due(self, key: "tuple[str, str]") -> bool:
         last = self._last.get(key)
         return last is None or (self._now() - last) >= self._cooldown
@@ -444,15 +449,27 @@ class Alerts:
 
 async def raise_if_wired(alerts: Any, kind: str, *, tenant_id: str, detail: str = "") -> bool:
     """``alerts.raise_alert(...)``, tolerating ``None`` and an object without the method: the callers
-    are failure handlers, where the one thing that must not happen is a second exception."""
+    are failure handlers, where the one thing that must not happen is a second exception. When it raises, the
+    line names a ``kind`` that ``alerts.conditions`` declares, and any other by the digest of its name."""
     try:
         call = getattr(alerts, "raise_alert", None)
         if call is None:
             return False
         return await call(kind, detail=detail, tenant_id=tenant_id) is True
     except Exception as exc:  # noqa: BLE001 — an alert never breaks what it reports on
-        log.warning("event=ops_alert_seam_failed kind=%s error=%s", kind_name(kind), error_class(exc))
+        log.warning("event=ops_alert_seam_failed kind=%s error=%s", _declared_kind(alerts, kind),
+                    error_class(exc))
         return False
+
+
+def _declared_kind(alerts: Any, kind: Any) -> str:
+    """``kind`` as a line may carry it, whatever ``alerts`` is. Total: an alerter that shows no table declared
+    nothing."""
+    try:
+        table = alerts.conditions
+    except Exception:  # noqa: BLE001 — it is asked only because the alerter already failed
+        table = None
+    return declared_name(kind, table if isinstance(table, Mapping) else ())
 
 
 def build_transport(build: "Callable[[], Optional[AlertDelivery]]",

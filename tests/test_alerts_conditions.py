@@ -329,7 +329,34 @@ async def test_the_seam_tolerates_what_is_not_an_alerter(caplog):
             return "yes"
     assert await raise_if_wired(Raises(), "kiln_cold", tenant_id="t1") is False
     assert await raise_if_wired(Vague(), "kiln_cold", tenant_id="t1") is False
-    assert said(caplog) == ["event=ops_alert_seam_failed kind=kiln_cold error=Boom"]
+    assert said(caplog) == ["event=ops_alert_seam_failed kind=undeclared_1618ace8 error=Boom"]
+
+
+@pytest.mark.parametrize("kind, shown_as", [
+    ("kiln_cold", "kiln_cold"), ("my password is hunter2", "undeclared_53c88962"), ("hunter2", "undeclared_f52fbd32"),
+    ("739184", "undeclared_"), ("", "undeclared"), (None, "undeclared"), (["hunter2"], "undeclared")], ids=repr)
+async def test_the_line_of_a_seam_that_failed_names_only_a_declared_kind(kind, shown_as, caplog):
+    class Broken(Alerts):
+        async def raise_alert(self, *_a, **_k):
+            raise Boom()
+
+    class Shy:
+        """An alerter whose table cannot be read either."""
+        @property
+        def conditions(self):
+            raise Boom()
+
+        async def raise_alert(self, *_a, **_k):
+            raise Boom()
+    assert await raise_if_wired(Broken(CONDITIONS, deployment_id=BOX, cooldown_s=1), kind, tenant_id="t1") is False
+    assert await raise_if_wired(Shy(), kind, tenant_id="t1") is False
+    class Text(Broken):
+        conditions = "kiln_cold is in this text"
+    assert await raise_if_wired(Text(CONDITIONS, deployment_id=BOX, cooldown_s=1), "kiln", tenant_id="t1") is False
+    named, unnamed, _ = (line.split("kind=")[1].split(" ")[0] for line in said(caplog))
+    assert named.startswith(shown_as) and unnamed.startswith("undeclared")
+    assert "hunter2" not in caplog.text and "739184" not in caplog.text
+    assert said(caplog)[-1] == "event=ops_alert_seam_failed kind=undeclared_cdfe9ad5 error=Boom"
 
 
 @pytest.mark.parametrize("wired, on, line", [
