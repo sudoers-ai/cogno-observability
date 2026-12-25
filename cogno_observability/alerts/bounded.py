@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Awaitable, Callable, Optional, Set, Tuple
 
-__all__ = ["attempt"]
+from cogno_observability.exc_log import error_class
+
+__all__ = ["attempt", "within"]
 
 #: The calls that were told to stop and have not yet: a task nobody holds can be collected while it runs.
 _STOPPING: "Set[asyncio.Task[Any]]" = set()
@@ -55,3 +57,13 @@ async def attempt(call: "Callable[[], Awaitable[Any]]",
         return None, asyncio.CancelledError()
     error = task.exception()
     return (None, error) if error is not None else (task.result(), None)
+
+
+async def within(call: "Callable[[], Awaitable[Any]]", seconds: float) -> Any:
+    """The answer of :func:`attempt`, or its error, raised. One that is not an ``Exception`` (a call that was
+    cancelled from inside) is raised as a ``RuntimeError`` with its class: it ends the call, and not the work
+    around it."""
+    answer, error = await attempt(call, seconds)
+    if error is not None:
+        raise error if isinstance(error, Exception) else RuntimeError(error_class(error))
+    return answer

@@ -99,7 +99,7 @@ def broken(*_given):
 
 async def test_a_switch_that_raises_is_off_and_the_operator_is_told(caplog):
     pager, operator, lost = Door(), Door(), []
-    one = alerter(pager=pager, operator=operator, armed=broken, on_undelivered=lost.append)
+    one = alerter(pager=pager, operator=operator, armed=broken, on_undelivered=lambda *told: lost.append(told))
     assert await one.raise_alert("kiln_cold", tenant_id="t1") is True
     assert pager.given == [] and lost == [] and len(operator.given) == 1
     assert said(caplog) == ["event=ops_alert_switch_unreadable kind=kiln_cold error=Boom"]
@@ -115,8 +115,23 @@ async def test_a_hook_that_raises_is_a_line_and_the_operator_is_told(caplog):
 
 def test_a_page_that_did_not_answer_was_not_delivered():
     lost = []
-    timed(alerter(pager=Hangs(), on_undelivered=lost.append).raise_alert("kiln_cold", tenant_id="t1"))
-    assert [a.kind for a in lost] == ["kiln_cold"]
+    timed(alerter(pager=Hangs(), on_undelivered=lambda *told: lost.append(told)).raise_alert(
+        "kiln_cold", tenant_id="t1"))
+    assert [(a.kind, how_many) for a, how_many in lost] == [("kiln_cold", 1)]
+
+
+def test_a_page_whose_caller_left_is_told_too():
+    lost = []
+
+    async def leave():
+        one = alerter(pager=Hangs(), on_undelivered=lambda a, n: lost.append((a.tenant_id, n)))
+        work = asyncio.ensure_future(one.raise_alert("kiln_cold", tenant_id="t1"))
+        await asyncio.sleep(1)
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+        return one._pages
+    assert timed(leave())[0] == {} and lost == [("t1", 1)]
 
 
 @pytest.mark.parametrize("seconds", [0, -1, math.inf, math.nan, None, True], ids=str)

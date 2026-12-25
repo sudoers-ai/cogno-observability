@@ -6,6 +6,8 @@
 * :mod:`~cogno_observability.alerts.operator`: the person a tenant named, over the tenant's channel;
 * :mod:`~cogno_observability.alerts.availability`: a process that watches itself, with
   :mod:`~cogno_observability.alerts.targets` and :mod:`~cogno_observability.alerts.ledger`;
+* :mod:`~cogno_observability.alerts.grouped`: many alerts that say one thing are one message, and it is one
+  that was taken;
 * :mod:`~cogno_observability.alerts.redaction`: how a bot token stays out of all of it.
 
 No text, no name, no id and no switch is decided here: each is passed in. See ``docs/ALERTS.md``."""

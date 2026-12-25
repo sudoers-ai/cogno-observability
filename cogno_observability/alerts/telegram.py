@@ -11,23 +11,27 @@ travel over that channel.
 held at. A line of this module carries the class of an exception and an HTTP status, nothing else, and
 the BODY of an answer is never read: a provider's free text lives there.
 
-**The throttle is per CONDITION.** Ten tenants that lose one provider in one minute are ten audit rows
-and one page. The page's slot is taken BEFORE it is sent, in one step, so ten that come at the same
-moment are one page too. A page that was not taken, for whatever reason, gives its slot back: the next
-alert of that condition is sent, and only those that came while it was on its way were held by it. The
-kinds no table declares share one slot: their message is the same one.
+**The throttle is per CONDITION, and it holds nothing before a page was TAKEN.** Ten tenants that lose
+one provider in one minute are ten audit rows and one page. While a page is on its way the others of its
+condition wait to learn how it ended; when it was not taken, for whatever reason, the next of them is sent
+(:mod:`~cogno_observability.alerts.grouped`). The kinds no table declares are one: their message is the
+same one.
+
+**A page has ``timeout_s`` and no more**, whatever the client does. One whose answer never came may have
+been taken all the same, and the next is sent: a person may read it twice, and never not at all.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
-from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds
-from cogno_observability.alerts.redaction import (MASK, UNDECLARED, Secret, checked_token,
-                                                  install_token_redaction, mask_tokens, redact)
+from cogno_observability.alerts.bounded import attempt, within
+from cogno_observability.alerts.conditions import Alert, AlertTexts, group_of, positive_seconds
+from cogno_observability.alerts.grouped import OneOfMany
+from cogno_observability.alerts.redaction import (MASK, Secret, checked_token, install_token_redaction,
+                                                  mask_tokens, redact)
 from cogno_observability.exc_log import error_class, http_status
 
 __all__ = ["DEFAULT_API_BASE", "TelegramAlertDelivery", "configured_transport"]
@@ -35,6 +39,8 @@ __all__ = ["DEFAULT_API_BASE", "TelegramAlertDelivery", "configured_transport"]
 log = logging.getLogger(__name__)
 
 DEFAULT_API_BASE = "https://api.telegram.org"
+#: How long an alert waits for the pages before its own, in lengths of one page.
+_PATIENCE = 3
 
 
 def _checked_base(api_base: str, allow_http: bool) -> str:
@@ -57,7 +63,8 @@ class TelegramAlertDelivery:
     * ``client_factory(timeout=…)`` answers an async context manager over a client with
       ``request(method, url, json=…)``: the deployment's own client, with its own budgets;
     * ``language_of()`` answers the language of whoever reads this chat; without it, or when it fails,
-      the texts' default. A page never fails for want of a language;
+      the texts' default. A page never fails for want of a language, so the answer has a quarter of
+      ``timeout_s``;
     * ``allow_http=True`` accepts an address without TLS, and the token then crosses the network in the
       clear: for a bot API server on the same machine."""
 
@@ -74,35 +81,25 @@ class TelegramAlertDelivery:
         self._api = Secret(_checked_base(api_base, allow_http))
         self._texts = texts
         self._client_factory = client_factory
-        self._cooldown = positive_seconds("cooldown_s", cooldown_s)
         self._timeout = positive_seconds("timeout_s", timeout_s)
         self._language_of = language_of
-        self._now = now or time.monotonic
-        #: One slot per condition: ``[when]``, held by the send that put it there.
-        self._slots: "dict[str, list[float]]" = {}
-        #: How many sends the throttle swallowed.
-        self.suppressed = 0
+        self._pages = OneOfMany(positive_seconds("cooldown_s", cooldown_s), _PATIENCE * self._timeout, now)
         install_token_redaction(token, marker=marker)
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__}>"
 
-    def _reserve(self, kind: str) -> "Optional[list[float]]":
-        """The slot of ``kind``, when it is free. Nothing is awaited between the look and the taking."""
-        now, held = self._now(), self._slots.get(kind)
-        if held is not None and now - held[0] < self._cooldown:
-            return None
-        slot = self._slots[kind] = [now]
-        return slot
-
-    def _release(self, kind: str, slot: "list[float]") -> None:
-        """Give ``slot`` back, unless another send holds that condition by now."""
-        if self._slots.get(kind) is slot:
-            del self._slots[kind]
+    @property
+    def suppressed(self) -> int:
+        """How many alerts the throttle held: another page had said it."""
+        return self._pages.held
 
     async def _language(self) -> str:
+        if self._language_of is None:
+            return ""
+        found, _ = await attempt(self._language_of, self._timeout / 4)
         try:
-            return str(await self._language_of() or "") if self._language_of is not None else ""
+            return str(found or "")
         except Exception:  # noqa: BLE001 — see the class docstring
             return ""
 
@@ -111,27 +108,20 @@ class TelegramAlertDelivery:
         the throttle held it, the carrier refused it, the call failed. Telling them apart would invite a
         retry in the one case where retrying is wrong."""
         try:
-            kind = self._texts.kind_of(alert)
-            shared = kind if kind in self._texts.conditions else UNDECLARED
-            slot = self._reserve(shared)
-            if slot is None:
-                self.suppressed += 1
-                return False
-            accepted, status = False, 0
-            try:
-                accepted, status = await self._post(self._texts.render(alert, await self._language()))
-            finally:                               # a send that was cancelled gives it back too
-                if accepted:
-                    slot[0] = self._now()
-                else:
-                    self._release(shared, slot)
-            if not accepted:
-                log.warning("event=ops_alert_delivery_refused kind=%s status=%s", kind, status)
-            return accepted
+            return await self._pages.send(group_of(alert, self._texts.conditions), lambda: self._page(alert))
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_delivery_failed kind=%s error=%s status=%s",
                         self._texts.kind_of(alert), error_class(exc), http_status(exc))
             return False
+
+    async def _page(self, alert: Alert) -> bool:
+        async def said() -> "tuple[bool, int]":
+            return await self._post(self._texts.render(alert, await self._language()))
+        accepted, status = await within(said, self._timeout)
+        if not accepted:
+            log.warning("event=ops_alert_delivery_refused kind=%s status=%s", self._texts.kind_of(alert),
+                        status)
+        return bool(accepted)
 
     async def send_notice(self, text: str) -> bool:
         """Carry ONE notice the caller composed, not throttled: each is another fact. The caller answers
@@ -139,10 +129,11 @@ class TelegramAlertDelivery:
         out of it."""
         try:
             clean = redact(mask_tokens(text), self._token.reveal())
-            accepted, status = await self._post(clean[:self._texts.max_chars])
+            accepted, status = await within(lambda: self._post(clean[:self._texts.max_chars]),
+                                            self._timeout)
             if not accepted:
                 log.warning("event=ops_notice_refused status=%s", status)
-            return accepted
+            return bool(accepted)
         except Exception as exc:  # noqa: BLE001 — a notice is never a second outage
             log.warning("event=ops_notice_failed error=%s status=%s", error_class(exc),
                         http_status(exc))

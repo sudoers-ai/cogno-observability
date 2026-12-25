@@ -41,14 +41,14 @@ from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequ
 
 from cogno_observability.access_log import Digest
 from cogno_observability.alerts.bounded import attempt
-from cogno_observability.alerts.redaction import (declared_name, declared_words, evidence, flat,
-                                                  one_line)
+from cogno_observability.alerts.redaction import (UNDECLARED, declared_name, declared_words, evidence,
+                                                  flat, one_line)
 from cogno_observability.audit import AuditEvent
 from cogno_observability.exc_log import error_class
 
 __all__ = ["Alert", "AlertDelivery", "AlertFrame", "AlertSink", "AlertTexts", "Alerts",
-           "AuditAlertSink", "Condition", "LoggingAlertSink", "build_transport", "fill", "kind_name",
-           "pick", "positive_seconds", "raise_if_wired", "reserved_id", "shown"]
+           "AuditAlertSink", "Condition", "LoggingAlertSink", "build_transport", "fill", "group_of",
+           "kind_name", "pick", "positive_seconds", "raise_if_wired", "reserved_id", "shown"]
 
 log = logging.getLogger(__name__)
 
@@ -218,6 +218,12 @@ class AlertTexts:
         return "\n".join(lines)[:self.max_chars]
 
 
+def group_of(alert: Alert, conditions: "Mapping[str, Condition]") -> str:
+    """What makes two alerts one page: the condition. The kinds no table declares are one, because their
+    message is the same one."""
+    return alert.kind if alert.kind in conditions else UNDECLARED
+
+
 # ── who writes it down, who carries it ──────────────────────────────────────────────────────
 @runtime_checkable
 class AlertSink(Protocol):
@@ -273,6 +279,15 @@ class AuditAlertSink:
             target=alert.kind, detail=alert.detail, created_at=alert.created_at))
 
 
+class _Pages:
+    """The pages of one condition that are out at the same moment, and how many of them were not taken."""
+
+    __slots__ = ("out", "lost", "taken")
+
+    def __init__(self) -> None:
+        self.out, self.lost, self.taken = 0, 0, False
+
+
 class Alerts:
     """Raise an alert, at most once per ``(kind, tenant)`` per ``cooldown_s``, into ``sinks`` and then
     to the two deliveries.
@@ -282,8 +297,9 @@ class Alerts:
       deployment that thinks it alerts somebody and does not, so it is said;
     * ``operator_delivery`` reaches the person a tenant named for its own alerts. It has no lock here:
       a tenant that named somebody has decided;
-    * ``on_undelivered(alert)`` is told when the pager did not take an alert, for the host that counts
-      how often its own pager failed;
+    * ``on_undelivered(alert, how_many)`` is told when the pager took no page of a condition, for the host
+      that counts how often its own pager failed. The alerts of one condition that were out at the same
+      moment are one call, with how many they were;
     * ``within_s`` is the most a caller waits, whatever hangs: half of it for the sinks, which are written
       together, then half for the two deliveries, which leave together. Each destination has its own
       time and its own ending, so one that hangs or breaks neither delays nor silences another. It is
@@ -296,7 +312,7 @@ class Alerts:
                  sinks: "Sequence[AlertSink]" = (), delivery: "Optional[AlertDelivery]" = None,
                  armed: "Optional[Callable[[], bool]]" = None,
                  operator_delivery: "Optional[AlertDelivery]" = None,
-                 on_undelivered: "Optional[Callable[[Alert], None]]" = None,
+                 on_undelivered: "Optional[Callable[[Alert, int], None]]" = None,
                  now: "Optional[Callable[[], float]]" = None, verbatim_detail: bool = False,
                  within_s: float = 10.0) -> None:
         self._conditions = conditions
@@ -310,6 +326,7 @@ class Alerts:
         self._now = now or time.monotonic
         self._verbatim = verbatim_detail is True
         self._last: "dict[tuple[str, str], float]" = {}
+        self._pages: "dict[str, _Pages]" = {}
         #: How many alerts the latch swallowed.
         self.suppressed = 0
 
@@ -387,15 +404,30 @@ class Alerts:
         pager = self._delivery
         if pager is None or not self._may_page(alert):
             return
-        answer, error = await attempt(lambda: pager.deliver(alert), self._each_s)
-        if error is not None:                      # a foreign transport, or one that hangs
-            log.warning("event=ops_alert_delivery_failed kind=%s error=%s", alert.kind,
-                        error_class(error))
-        if answer is not True and self._on_undelivered is not None:
-            try:
-                self._on_undelivered(alert)
-            except Exception as exc:  # noqa: BLE001 — the host's counter is not the alert's business
-                log.warning("event=ops_alert_hook_failed kind=%s error=%s", alert.kind, error_class(exc))
+        group, answer = group_of(alert, self._conditions), None
+        pages = self._pages.setdefault(group, _Pages())
+        pages.out += 1
+        try:
+            answer, error = await attempt(lambda: pager.deliver(alert), self._each_s)
+            if error is not None:                  # a foreign transport, or one that hangs
+                log.warning("event=ops_alert_delivery_failed kind=%s error=%s", alert.kind,
+                            error_class(error))
+        finally:                                   # a caller that was cancelled was not paged for either
+            pages.out -= 1
+            pages.taken |= answer is True
+            pages.lost += answer is not True
+            if not pages.out:
+                del self._pages[group]
+                self._tell_undelivered(alert, pages)
+
+    def _tell_undelivered(self, alert: Alert, pages: _Pages) -> None:
+        """The last page of a condition came back: were all of them refused?"""
+        if pages.taken or self._on_undelivered is None:
+            return
+        try:
+            self._on_undelivered(alert, pages.lost)
+        except Exception as exc:  # noqa: BLE001 — the host's counter is not the alert's business
+            log.warning("event=ops_alert_hook_failed kind=%s error=%s", alert.kind, error_class(exc))
 
 
 async def raise_if_wired(alerts: Any, kind: str, *, tenant_id: str, detail: str = "") -> bool:

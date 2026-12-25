@@ -136,22 +136,23 @@ def test_fifty_companies_at_the_same_moment_are_one_page():
 
 
 @pytest.mark.parametrize("failure", [503, Boom()], ids=["refused", "raised"])
-def test_a_page_that_was_not_taken_gives_its_slot_back(failure):
+def test_when_a_page_was_not_taken_the_next_of_those_who_waited_is_sent(failure):
     client = Slow(failure, 200)
 
     async def one_then_another():
         one = pager(client, now=lambda: asyncio.get_running_loop().time())
-        first = await asyncio.gather(*(one.deliver(Alert("kiln_cold", tenant_id=t)) for t in ("t1", "t2")))
-        return first, [await one.deliver(Alert("kiln_cold", tenant_id=t)) for t in ("t3", "t4")]
-    (first, then), _ = timed(one_then_another())
-    assert first == [False, False] and then == [True, False] and len(client.sent) == 2
+        first = await asyncio.gather(*(one.deliver(Alert("kiln_cold", tenant_id=t))
+                                       for t in ("t1", "t2", "t3")))
+        return first, await one.deliver(Alert("kiln_cold", tenant_id="t4")), one.suppressed
+    (first, then, held), _ = timed(one_then_another())
+    assert first == [False, True, False] and then is False and held == 2 and len(client.sent) == 2
 
 
 async def test_kinds_nobody_declared_are_one_page_and_one_slot():
     client = Client()
     one = pager(client)
     answers = [await one.deliver(Alert(f"kind_{n}", tenant_id="t1")) for n in range(50)]
-    assert answers == [True] + [False] * 49 and len(client.sent) == len(one._slots) == 1
+    assert answers == [True] + [False] * 49 and len(client.sent) == 1
     assert await one.deliver(Alert("van_lost", tenant_id="t1")) is True
 
 
@@ -169,11 +170,11 @@ def test_a_page_cut_short_gives_its_slot_back():
     assert timed(cut())[0] is True and len(client.sent) == 2
 
 
-def test_the_wait_counts_from_when_the_page_was_taken_and_a_slot_is_given_back_by_its_owner():
+def test_the_wait_counts_from_when_the_page_was_taken_and_one_on_its_way_holds_however_long():
     client = Slow(seconds=50)
 
     async def late():
-        one = pager(client, now=lambda: asyncio.get_running_loop().time())
+        one = pager(client, now=lambda: asyncio.get_running_loop().time(), timeout_s=100)
         assert await one.deliver(Alert("kiln_cold", tenant_id="t1")) is True          # taken at 50
         await asyncio.sleep(59)
         early = await one.deliver(Alert("kiln_cold", tenant_id="t2"))                 # 109: still held
@@ -182,9 +183,9 @@ def test_the_wait_counts_from_when_the_page_was_taken_and_a_slot_is_given_back_b
         slow = asyncio.ensure_future(one.deliver(Alert("kiln_cold", tenant_id="t3")))  # 110 to 180, refused
         await asyncio.sleep(61)
         client.seconds = 30
-        second = await one.deliver(Alert("kiln_cold", tenant_id="t4"))                # 171 to 201, taken
+        second = await one.deliver(Alert("kiln_cold", tenant_id="t4"))                # 171, sent 180 to 210
         return early, await slow, second, await one.deliver(Alert("kiln_cold", tenant_id="t5"))
-    assert timed(late())[0] == (False, False, True, False)
+    assert timed(late()) == ((False, False, True, False), 210.0)
 
 
 async def test_without_a_clock_the_wait_is_of_the_machine():

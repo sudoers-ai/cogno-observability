@@ -213,7 +213,7 @@ def test_an_alerter_that_would_flood_or_fall_silent_is_refused(settings):
                          ids=["no-switch", "off", "one", "text"])
 async def test_the_pager_leaves_only_when_the_switch_says_true_itself(armed, caplog):
     pager, lost = Door(), Door()
-    await alerts(delivery=pager, armed=armed, on_undelivered=lost.given.append).raise_alert(
+    await alerts(delivery=pager, armed=armed, on_undelivered=lambda *t: lost.given.append(t)).raise_alert(
         "kiln_cold", tenant_id="t1")
     assert pager.given == [] and lost.given == []
     assert said(caplog) == ["event=ops_alert_delivery_disabled kind=kiln_cold"]
@@ -253,9 +253,9 @@ async def test_an_alert_with_nowhere_to_go_is_said(caplog):
     ids=["taken", "refused", "one", "none", "raised"])
 async def test_an_alert_the_pager_did_not_take_is_told(answer, lost, lines, caplog):
     told: list = []
-    await alerts(delivery=Door(answer), armed=lambda: True, on_undelivered=told.append).raise_alert(
+    await alerts(delivery=Door(answer), armed=lambda: True, on_undelivered=lambda *t: told.append(t)).raise_alert(
         "kiln_cold", tenant_id="t1")
-    assert [a.kind for a in told] == ["kiln_cold"] * lost and said(caplog) == lines
+    assert [(a.kind, n) for a, n in told] == [("kiln_cold", 1)] * lost and said(caplog) == lines
     assert await alerts(delivery=Door(False), armed=lambda: True).raise_alert(
         "kiln_cold", tenant_id="t1") is True
 

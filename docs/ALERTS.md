@@ -101,6 +101,12 @@ never that work's problem.
   that counts as not taken.
 * `TenantOperatorDelivery` tells several operators at the same time, each within its own `within_s`: a channel
   that hangs is that operator's `failed`, with its line and its row.
+* **A page has `timeout_s` in all**, whatever budgets the HTTP client keeps, and the language of its reader a
+  quarter of that. Keep it at half of the pager's share or less (a quarter of `within_s`): when the first page
+  hangs, whoever waited for it then has time for a whole one. A page whose answer never came may have been
+  taken, and the next is sent: a person may read it twice, and never not at all.
+* **When no page of a condition was taken, `on_undelivered(alert, how_many)` is called once**, with how many
+  alerts of it were out at that moment. One taken page says it for all of them, and nothing is called.
 * A switch (`armed`) that raises is read as off, and a hook that raises is a line. Neither keeps the operator
   from being told.
 
@@ -113,10 +119,11 @@ runs on the loop can end it.
   and is said (`build_transport`, `ops_alert_delivery_disabled`).
 * `api_base` is an `https` address. `allow_http=True` accepts one without TLS, and the token then crosses the
   network in the clear.
-* Waits are finite and above zero. The carrier's own wait is per condition, whatever the company. The slot is
-  taken before the page is sent, so fifty companies that lose one provider at the same moment are one page;
-  the wait counts from when the carrier took it. A page that was refused, failed or was cut short gives the
-  slot back: it held only the alerts that came while it was on its way. The kinds no table declares share one.
+* Waits are finite and above zero. The carrier's own wait is per condition, whatever the company, and counts
+  from when the carrier took a page. The kinds no table declares are one condition.
+* **Fifty companies that lose one provider at the same moment are one page, and it is one that was TAKEN.**
+  While a page is on its way the others of its condition wait to learn how it ended: taken, and they are held;
+  refused, failed or cut short, and the next of them is sent, until one is taken or each has tried.
 
 ## A process that watches itself
 

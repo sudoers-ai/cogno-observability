@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Collection, List, Optional, Tuple
 
 from cogno_observability.access_log import Digest
-from cogno_observability.alerts.bounded import attempt
+from cogno_observability.alerts.bounded import attempt, within
 from cogno_observability.alerts.conditions import (Alert, AlertDelivery, AlertTexts, positive_seconds,
                                                    reserved_id, shown)
 from cogno_observability.alerts.ledger import instant, slot_of, utc
@@ -143,12 +143,6 @@ class TenantOperatorDelivery:
                         self._texts.kind_of(alert), error_class(exc))
             return False
 
-    async def _bounded(self, call: "Callable[[], Awaitable[Any]]") -> Any:
-        answer, error = await attempt(call, self._within_s)
-        if error is not None:
-            raise error if isinstance(error, Exception) else RuntimeError(error_class(error))
-        return answer
-
     async def _recipients(self, alert: Alert) -> "Optional[List[Tuple[str, str]]]":
         """An empty list is nobody named. A store that cannot be read is ``None``, and is said: guessing a
         recipient is the one thing worse than paging no one."""
@@ -156,9 +150,9 @@ class TenantOperatorDelivery:
         try:
             if self._texts.of_the_deployment(alert):
                 if self._broadcast:
-                    return await self._bounded(self._directory.operators)
+                    return await within(self._directory.operators, self._within_s)
                 tenant = str((self._platform_tenant() if self._platform_tenant else "") or "").strip()
-            operator = await self._bounded(lambda: self._directory.operator(tenant))
+            operator = await within(lambda: self._directory.operator(tenant), self._within_s)
             return [(tenant, operator)] if operator else []
         except Exception as exc:  # noqa: BLE001 — see the docstring
             log.warning("event=ops_alert_operator_unresolved kind=%s tenant=%s error=%s",
