@@ -29,7 +29,7 @@ class Carrier:
     """The k-th request gets the k-th answer: a status, an error to raise, or ``hang``. Then 200."""
 
     def __init__(self, *answers, seconds=0.0):
-        self.answers, self.seconds, self.asked, self.took = answers, seconds, 0, 0
+        self.answers, self.seconds, self.asked, self.took, self.texts = answers, seconds, 0, 0, []
 
     def __call__(self, *, timeout):
         return self
@@ -46,7 +46,9 @@ class Carrier:
         await asyncio.sleep(3600 if answer == "hang" else self.seconds)
         if isinstance(answer, Exception):
             raise answer
-        self.took += answer == TAKEN
+        if answer == TAKEN:
+            self.took += 1
+            self.texts.append(json["text"])
         return Row(status_code=answer)
 
 
@@ -102,6 +104,35 @@ def test_one_after_the_other_the_first_that_can_be_taken_is(caplog):
         raised(carrier, 5, at_once=False)
         assert carrier.took == (not all(fails)), fails
         assert carrier.asked == (5 if all(fails) else fails.index(False) + 1), fails
+
+
+@pytest.mark.parametrize("first, then", [("t1", BOX), (BOX, "t1")], ids=["company-first", "deployment-first"])
+@pytest.mark.parametrize("at_once", [True, False], ids=["at-once", "one-by-one"])
+@pytest.mark.parametrize("kind", ["kiln_cold", "somebody_wrote_this"])
+def test_the_page_of_a_company_does_not_hold_the_one_of_the_deployment(first, then, at_once, kind):
+    carrier, told = Carrier(seconds=1), []
+
+    async def go():
+        one = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, delivery=pager(carrier),
+                     armed=lambda: True, now=loop_clock, on_undelivered=lambda *lost: told.append(lost))
+        work = [one.raise_alert(kind, tenant_id=who) for who in (first, then, "t2", "t3")]
+        assert (await asyncio.gather(*work) if at_once else [await each for each in work]) == [True] * 4
+    timed(go())
+    assert sorted(text.split("\n")[0] for text in carrier.texts) == ["Pottery · the platform",
+                                                                     "Pottery · this company"]
+
+
+def test_a_page_of_a_company_does_not_say_that_the_deployment_was_told():
+    """The two come back together: the company's was taken, and the deployment's was not."""
+    told: list = []
+
+    async def go():
+        one = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, delivery=pager(Carrier(TAKEN, 503, seconds=1)),
+                     armed=lambda: True, now=loop_clock,
+                     on_undelivered=lambda alert, how_many: told.append((alert.tenant_id, how_many)))
+        await asyncio.gather(*(one.raise_alert("kiln_cold", tenant_id=who) for who in ("t1", BOX)))
+    timed(go())
+    assert told == [(BOX, 1)]
 
 
 def test_a_page_that_hangs_costs_its_own_time_and_the_next_is_sent(caplog):

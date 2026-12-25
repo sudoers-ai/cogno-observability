@@ -48,7 +48,8 @@ from cogno_observability.exc_log import error_class
 
 __all__ = ["Alert", "AlertDelivery", "AlertFrame", "AlertSink", "AlertTexts", "Alerts",
            "AuditAlertSink", "Condition", "LoggingAlertSink", "build_transport", "fill", "group_of",
-           "kind_name", "pick", "positive_seconds", "raise_if_wired", "reserved_id", "shown"]
+           "kind_name", "of_the_deployment", "pick", "positive_seconds", "raise_if_wired", "reserved_id",
+           "shown"]
 
 log = logging.getLogger(__name__)
 
@@ -195,9 +196,11 @@ class AlertTexts:
         self._frames = dict(frames or {"en": AlertFrame()})
 
     def of_the_deployment(self, alert: Alert) -> bool:
-        """Is this alert about the deployment, and not about one company? Only its own id says so."""
-        tenant = alert.tenant_id.strip()
-        return tenant == self.deployment_id
+        return of_the_deployment(alert, self.deployment_id)
+
+    def group_of(self, alert: Alert) -> "Tuple[bool, str]":
+        """:func:`group_of`, for the table and the deployment of these texts."""
+        return group_of(alert, self.conditions, self.deployment_id)
 
     def kind_of(self, alert: Any) -> str:
         """The kind of ``alert`` as a line, a row or a key may carry it: a declared one, or a digest.
@@ -218,10 +221,19 @@ class AlertTexts:
         return "\n".join(lines)[:self.max_chars]
 
 
-def group_of(alert: Alert, conditions: "Mapping[str, Condition]") -> str:
-    """What makes two alerts one page: the condition. The kinds no table declares are one, because their
+def of_the_deployment(alert: Alert, deployment_id: str) -> bool:
+    """Is this alert about the deployment, and not about one company? Only its own id says so."""
+    return alert.tenant_id.strip() == deployment_id
+
+
+def group_of(alert: Alert, conditions: "Mapping[str, Condition]", deployment_id: str) -> "Tuple[bool, str]":
+    """What makes two alerts one page: the condition, and whether it is the deployment's or a company's.
+
+    The companies are one group, because one page says it for all of them. The deployment is another: "a
+    company lost its provider" is not "the platform did". The kinds no table declares are one, because their
     message is the same one."""
-    return alert.kind if alert.kind in conditions else UNDECLARED
+    return (of_the_deployment(alert, deployment_id),
+            alert.kind if alert.kind in conditions else UNDECLARED)
 
 
 # ── who writes it down, who carries it ──────────────────────────────────────────────────────
@@ -326,7 +338,7 @@ class Alerts:
         self._now = now or time.monotonic
         self._verbatim = verbatim_detail is True
         self._last: "dict[tuple[str, str], float]" = {}
-        self._pages: "dict[str, _Pages]" = {}
+        self._pages: "dict[tuple[bool, str], _Pages]" = {}
         #: How many alerts the latch swallowed.
         self.suppressed = 0
 
@@ -404,7 +416,7 @@ class Alerts:
         pager = self._delivery
         if pager is None or not self._may_page(alert):
             return
-        group, answer = group_of(alert, self._conditions), None
+        group, answer = group_of(alert, self._conditions, self.deployment_id), None
         pages = self._pages.setdefault(group, _Pages())
         pages.out += 1
         try:

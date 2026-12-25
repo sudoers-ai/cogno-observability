@@ -14,11 +14,12 @@ the BODY of an answer is never read: a provider's free text lives there.
 **The throttle is per CONDITION, and it holds nothing before a page was TAKEN.** Ten tenants that lose
 one provider in one minute are ten audit rows and one page. While a page is on its way the others of its
 condition wait to learn how it ended; when it was not taken, for whatever reason, the next of them is sent
-(:mod:`~cogno_observability.alerts.grouped`). The kinds no table declares are one: their message is the
-same one.
+(:mod:`~cogno_observability.alerts.grouped`). The companies are one group and the deployment another: the
+page of a company does not hold the deployment's own. The kinds no table declares are one: their message is
+the same one.
 
 **A page has ``timeout_s`` and no more**, whatever the client does. One whose answer never came may have
-been taken all the same, and the next is sent: a person may read it twice, and never not at all.
+been taken all the same, and the next is sent: read twice is better than not at all.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
 from cogno_observability.alerts.bounded import attempt, within
-from cogno_observability.alerts.conditions import Alert, AlertTexts, group_of, positive_seconds
+from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds
 from cogno_observability.alerts.grouped import OneOfMany
 from cogno_observability.alerts.redaction import (MASK, Secret, checked_token, install_token_redaction,
                                                   mask_tokens, redact)
@@ -108,7 +109,7 @@ class TelegramAlertDelivery:
         the throttle held it, the carrier refused it, the call failed. Telling them apart would invite a
         retry in the one case where retrying is wrong."""
         try:
-            return await self._pages.send(group_of(alert, self._texts.conditions), lambda: self._page(alert))
+            return await self._pages.send(self._texts.group_of(alert), lambda: self._page(alert))
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_delivery_failed kind=%s error=%s status=%s",
                         self._texts.kind_of(alert), error_class(exc), http_status(exc))

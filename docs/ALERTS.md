@@ -104,7 +104,7 @@ never that work's problem.
 * **A page has `timeout_s` in all**, whatever budgets the HTTP client keeps, and the language of its reader a
   quarter of that. Keep it at half of the pager's share or less (a quarter of `within_s`): when the first page
   hangs, whoever waited for it then has time for a whole one. A page whose answer never came may have been
-  taken, and the next is sent: a person may read it twice, and never not at all.
+  taken, and the next is sent: read twice is better than not at all.
 * **When no page of a condition was taken, `on_undelivered(alert, how_many)` is called once**, with how many
   alerts of it were out at that moment. One taken page says it for all of them, and nothing is called.
 * A switch (`armed`) that raises is read as off, and a hook that raises is a line. Neither keeps the operator
@@ -124,6 +124,8 @@ runs on the loop can end it.
 * **Fifty companies that lose one provider at the same moment are one page, and it is one that was TAKEN.**
   While a page is on its way the others of its condition wait to learn how it ended: taken, and they are held;
   refused, failed or cut short, and the next of them is sent, until one is taken or each has tried.
+* **The companies are one group and the deployment is another.** One page of a company and one of the
+  deployment's own are two, for the same condition and at the same moment: they are two facts.
 
 ## A process that watches itself
 
