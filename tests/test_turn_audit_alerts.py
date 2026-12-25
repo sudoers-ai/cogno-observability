@@ -245,6 +245,19 @@ def test_the_days_document():
     assert "t/1" not in json.dumps(found) and "t/2" not in json.dumps(found)
 
 
+def test_the_days_document_counts_every_class_in_the_order_of_the_alphabet():
+    by_outcome = RULE.day_counters(DAY, TURNS, OUT.indicators(TURNS))["by_outcome"]
+    assert list(by_outcome) == list(OUT.names.outcomes)
+    assert {name: n for name, n in by_outcome.items() if n} == {"stall": 1, "resolved_read": 1,
+                                                                "exhausted": 1, "undetermined": 1}
+
+
+def test_the_counter_of_any_net_is_turns_and_not_the_sum_of_the_names():
+    one = doc(turns=9, nets={"a": 3, "b": 2}, any_net=4)
+    assert RULE.rate(one, "net:*") == (4, 9) and RULE.rate(one, "net:a") == (3, 9)
+    assert fired(judge(one, week())) == {"net:*": "never_seen", "net:a": "never_seen", "net:b": "never_seen"}
+
+
 def test_what_nobody_recorded_is_none_and_never_zero():
     empty = RULE.empty_day(DAY)
     assert empty["source_line"] is None and empty["model_source"] is None
@@ -287,7 +300,8 @@ def test_every_word_of_a_verdict_is_from_a_closed_list():
 @pytest.mark.parametrize("changes", [
     {"baseline_days": 0}, {"min_x": True}, {"cost_factor": 1.5}, {"min_baseline_turns": -1},
     {"baseline_days": 13}, {"baseline_max_calendar_days": 10 ** 9}, {"alpha": 0.05},
-    {"alpha": Fraction(0)}, {"alpha": Fraction(1)}, {"max_exact_turns": 0}], ids=str)
+    {"alpha": Fraction(0)}, {"alpha": Fraction(1)}, {"max_exact_turns": 0}, {"cost_min_turns": 0},
+    {"cost_min_turns": 2.5}, {"spike_factor": 0}, {"spike_factor": True}], ids=str)
 def test_a_threshold_that_judges_nothing_or_everything_is_refused(changes):
     with pytest.raises(ValueError):
         thresholds(**changes)

@@ -28,6 +28,11 @@ def test_a_row_written_after_a_later_one_was_rewritten():
     assert rewritten_flags([4, 4]) == [False, False] and rewritten_flags([]) == []
 
 
+def test_a_row_is_compared_with_every_later_one_and_not_with_the_next():
+    assert rewritten_flags([6, 9, 5]) == [True, True, False]             # the next is higher, a later is not
+    assert rewritten_flags([6, 5, 9]) == [True, False, False]
+
+
 def test_marking_orders_by_creation_and_leaves_a_row_without_the_witness_alone():
     rows = [{"created_at": 2, "x": 5}, {"created_at": 1, "x": 8}, {"created_at": 3, "rewritten": True}]
     assert [r.get("rewritten") for r in mark_rewritten(rows)] == [False, True, True]
@@ -87,6 +92,12 @@ async def test_without_the_witness_nothing_is_trusted_unless_the_text_alone_may_
 def test_only_true_itself_trusts_the_text_alone(value):
     assert admits(PairCheck(trust_text_alone=value)) is False
     assert admits(PairCheck.from_stamps(None, trust_text_alone=value)) is False
+
+
+def test_an_opening_is_admitted_through_the_check_and_only_with_its_marker():
+    opening = {"scope": "t/1", "session_id": "s", "turn_n": 2, "user_input": "", "trace": heard("[START]")}
+    assert PairCheck.from_stamps(STAMPS, opening_markers={"[START]"}).admits(**opening) is True
+    assert PairCheck.from_stamps(STAMPS).admits(**opening) is False
 
 
 def test_the_markers_are_a_collection():
@@ -362,6 +373,11 @@ def test_the_day_is_the_contacts():
     west = timezone(timedelta(hours=-3))
     assert contact_day(late, west) == back(1) and contact_day(late.replace(tzinfo=None), west) == back(1)
     assert contact_day("2031-05-14", UTC) is None
+
+
+def test_an_instant_with_a_zone_keeps_it():
+    late_in_the_west = datetime(2031, 5, 13, 23, 30, tzinfo=timezone(timedelta(hours=-3)))
+    assert contact_day(late_in_the_west, UTC) == DAY
 
 
 async def test_the_report():

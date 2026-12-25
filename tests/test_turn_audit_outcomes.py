@@ -234,6 +234,12 @@ def test_a_source_line_is_checked_against_its_own_row():
     assert OUT.source_deviations_of(None, ()) == ()
 
 
+def test_a_turn_that_ended_as_it_should_is_no_deviation():
+    for stop in ("completed", ""):
+        row = {"guards": {"source_cited": "put", "judge_approved": True}, **ended(stop)}
+        assert OUT.turn_signals(row).source_deviations == ()
+
+
 def test_a_call_that_waits_for_a_yes_is_not_a_failure():
     trace = {"ego": {"tools": [{"tool": "find", "ok": False}, {"tool": "book", "ok": False},
                                {"tool": "find"}, {"tool": "list", "ok": True}, {"tool": "Ana!"}],
@@ -261,6 +267,18 @@ def test_classify_turn_reads_the_row_once_for_every_reader():
     assert unread.judge_rejections == unread.presend_rejections == turn("asked").presend_rejections == 0
 
 
+def test_a_classified_turn_carries_its_signals():
+    trace = {"guards": {"nets": {"loop_cap": 1}, "model_source": "routing"}, **ended()}
+    found = OUT.classify_turn(contact="t/1", day=DAY, trace=trace)
+    assert found.signals == OUT.turn_signals(trace)
+    assert (found.signals.nets, found.signals.model_source) == (("loop_cap",), "routing")
+
+
+def test_a_classified_turn_carries_the_tools_that_failed():
+    trace = {"ego": {"ran": True, "tools": [{"tool": "find", "ok": False}, {"tool": "list", "ok": True}]}}
+    assert OUT.classify_turn(contact="t/1", day=DAY, trace=trace).tool_failures == ("find",)
+
+
 def turn(outcome, *, n=0, contact="t/1", day=DAY, task=True, recorded=True, **more) -> OutcomeTurn:
     return OutcomeTurn(contact=contact, day=day, order=("", n), outcome=outcome, task=task,
                        recorded=recorded, **more)
@@ -278,6 +296,7 @@ def test_no_rate_below_the_floor_and_never_over_nothing():
     ([("asked", True), ("resolved_reply", True)], True),
     ([("awaiting_confirmation", True), ("resolved_write", False)], True),
     ([("resolved_write", False), ("awaiting_confirmation", True)], False),
+    ([("awaiting_confirmation", True), ("resolved_write", False), ("asked", False)], True),
     ([("asked", True), ("resolved_write", False)], False),
     ([("resolved_read", True), ("handoff", False)], False),
     ([("resolved_read", False)], False),
