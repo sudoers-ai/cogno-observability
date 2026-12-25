@@ -63,8 +63,9 @@ What a person said (a reaction, an answer) and what a model read are different s
 * the tail is computed in integers and fractions: two machines give the same answer;
 * a baseline that is short or thin is `insufficient` with its reason, never `ok`;
 * a value that was not measured is listed in `unmeasured`, never read as zero;
-* `max_exact_turns` bounds the work of the exact tail. Above it a counter is `unmeasured`. `None` removes
-  the bound: the time then grows with the traffic of the day;
+* `max_exact_turns` bounds the work of the exact tail, 5000 turns unless the host says otherwise. Above it a
+  counter is `unmeasured`. The tail holds the thread that asks, and twice the turns take four times as long.
+  `None` removes the bound: the time then grows with whatever number a stored document holds;
 * `select_baseline` takes the latest days with turns (`traffic`), or the latest calendar days
   (`calendar`), inside the ceiling the thresholds give.
 
@@ -76,8 +77,9 @@ message the turn stores AND the row was not rewritten. The witness of the second
 PostgreSQL wrote the rows (`STAMP_SQL`).
 
 * Without the witness no pair is trusted: each is counted under `no_witness`.
-  `trust_text_alone=True` trusts the text alone. A rewritten row that kept the text is then read as the
-  turn's own, so use it only where nothing rewrites a trace.
+* **`trust_text_alone=True` is dangerous.** It trusts the text alone: a trace written again over a turn with
+  the same words ("yes", "ok") is then read as that turn's own, and nothing in the result shows it. It is
+  off, nothing but `True` itself turns it on, and it is right only where nothing rewrites a trace.
 * `stamps_reader(connect)` takes a function that opens the host's connection. The connection must
   answer that it is read-only, or nothing is read. `verify_read_only=False` skips the question, for a
   connection whose driver cannot answer it.
@@ -92,5 +94,6 @@ never counted as kept.
 
 * which tenant a scope belongs to: `skip_scope(scope)` must answer `False` for a scope to be read;
 * which day a turn fell on: `tz` is required, because the day is the contact's;
-* what a number is worth: every threshold is required and none has a default;
+* what a number is worth: every threshold that judges is required and has no default (`max_exact_turns`,
+  which only bounds the work, has one);
 * the text of a report: `ceilings`, what each number cannot see, is passed in.

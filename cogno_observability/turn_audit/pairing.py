@@ -19,9 +19,13 @@ Both, because each is blind where the other sees: the first cannot flag the most
 and the second passes a rewrite whose two turns said the same words ("yes", "ok").
 
 **Without the first fact nothing is trusted.** When no witness was given, or its read failed, every
-pair is refused under :data:`NO_WITNESS`. ``trust_text_alone=True`` accepts the second fact alone,
-for a store that has no such witness or a screen that must answer anyway; :meth:`PairCheck.coverage`
-still says the witness was not read.
+pair is refused under :data:`NO_WITNESS`.
+
+``trust_text_alone=True`` is DANGEROUS and off. It accepts the second fact alone, and a trace that was
+written again over a turn that said the same words is then read as that turn's own: what the audit says
+of it is about another turn, and nothing in the result shows which. It is for a store where nothing
+rewrites a trace, only ``True`` itself turns it on, and :meth:`PairCheck.coverage` still says the witness
+was not read.
 """
 
 from __future__ import annotations
@@ -137,7 +141,8 @@ class PairCheck:
     untrusted: "dict[str, int]" = field(default_factory=dict)
     refused: "list[dict[str, Any]]" = field(default_factory=list)
     opening_markers: "Collection[str]" = frozenset()
-    #: Accept a pair on its text when the witness was not read. Armed only by ``True`` itself.
+    #: DANGEROUS: accept a pair on its text when the witness was not read, which a rewritten trace of the
+    #: same words passes. Armed only by ``True`` itself.
     trust_text_alone: bool = False
 
     def __post_init__(self) -> None:

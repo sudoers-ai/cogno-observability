@@ -9,7 +9,7 @@ from math import comb
 
 import pytest
 
-from cogno_observability.turn_audit import AlertNames, AlertRule, Outcomes
+from cogno_observability.turn_audit import AlertNames, AlertRule, AlertThresholds, Outcomes
 from cogno_observability.turn_audit.alerts import binomial_tail
 from cogno_observability.turn_audit.outcomes import OutcomeTurn, TurnSignals
 from turn_audit_fixtures import DAY, OUT, RULE, SATISFACTION, back, marks, thresholds
@@ -315,6 +315,19 @@ def test_a_threshold_that_judges_nothing_or_everything_is_refused(changes):
 def test_two_words_of_the_rule_are_never_one(names):
     with pytest.raises(ValueError):
         AlertNames(**names)
+
+
+def test_the_work_is_bounded_when_nobody_chose_a_bound():
+    values = {name: value for name, value in vars(thresholds()).items() if name != "max_exact_turns"}
+    rule = AlertRule(OUT, AlertThresholds(**values))
+    assert rule.thresholds.max_exact_turns == 5000 == rule.thresholds.as_dict()["max_exact_turns"]
+    base = week(400, stall=1)
+    over = rule.evaluate_day(doc(turns=5001, stall=4000), base, closed=True)
+    assert over["unmeasured"][0] == "outcome:stall"
+    assert "outcome:stall" not in rule.evaluate_day(doc(turns=5000, stall=2), base, closed=True)["unmeasured"]
+    for name in values:                                    # and every number that judges is still required
+        with pytest.raises(TypeError):
+            AlertThresholds(**{k: v for k, v in values.items() if k != name})
 
 
 def test_one_is_a_threshold_and_a_ceiling_may_be_the_baseline_itself():

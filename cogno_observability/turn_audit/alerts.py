@@ -56,13 +56,15 @@ _MAX_FLOAT_COUNT = 10 ** 15
 
 @dataclass(frozen=True)
 class AlertThresholds:
-    """The numbers of the rule. None has a default: a threshold nobody chose judges in nobody's name.
+    """The numbers of the rule. None that judges has a default: a threshold nobody chose judges in
+    nobody's name. ``max_exact_turns`` is the one that has, because it judges nothing.
 
     ``alpha`` is a :class:`~fractions.Fraction`, because the tail is exact and the comparison has no
-    rounding to hide behind. ``max_exact_turns`` bounds the arithmetic: a day with more turns than
-    that, or a baseline that averages more per day, is ``unmeasured`` for the tail (the spike rule
-    still reads it). ``None`` removes the bound, and the work then grows with whatever number a
-    stored document holds."""
+    rounding to hide behind. ``max_exact_turns`` bounds the arithmetic, which holds the caller's
+    thread and takes four times as long for twice the turns: a day with more turns than that, or a
+    baseline that averages more per day, is ``unmeasured`` for the tail (the spike rule still reads
+    it). ``None`` removes the bound, and the work then grows with whatever number a stored document
+    holds."""
 
     baseline_days: int
     baseline_max_calendar_days: int
@@ -72,7 +74,7 @@ class AlertThresholds:
     cost_min_turns: int
     cost_factor: int
     spike_factor: int
-    max_exact_turns: "Optional[int]"
+    max_exact_turns: "Optional[int]" = 5000
 
     def __post_init__(self) -> None:
         whole = ["baseline_days", "baseline_max_calendar_days", "min_baseline_turns", "min_x",
