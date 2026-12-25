@@ -110,6 +110,11 @@ never that work's problem.
 * **`within_s` is the most the caller waits**, whatever hangs: half for the sinks, half for the two
   deliveries. It is 10 seconds unless the host says otherwise. A page the carrier would have taken later than
   that counts as not taken.
+* **A caller that is cancelled loses its wait, and not the alert.** Its cancellation reaches it at once, and the
+  alert goes on in a task of its own, within the same `within_s`: it is written, told, and counted by
+  `on_undelivered` when nobody took it. Only the end of the event loop cuts it, and that is a line,
+  `ops_alert_failed` with `CancelledError`. On the way down, wait for the work that raises alerts before you
+  close what they are sent through.
 * `TenantOperatorDelivery` tells several operators at the same time, each within its own `within_s`: a channel
   that hangs is that operator's `failed`, with its line and its row.
 * **A page has `timeout_s` in all**, whatever budgets the HTTP client keeps, and the language of its reader a

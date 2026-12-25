@@ -92,7 +92,7 @@ exception, a chat, an address or a token.
 | `cogno_observability.alerts.conditions` | `ops_alert_undeclared`: no table declares the kind; it was raised all the same | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_unheard`: raised with no sink and no delivery wired | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_refused`: the alert named no company and not the deployment; nothing was written or sent | WARNING |
-| `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink raised or did not answer in its time, the emission point raised, or the caller's alerter did | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink raised or did not answer in its time, the emission point raised or the event loop ended before the alert was told (`CancelledError`), or the caller's alerter raised | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_delivery_disabled` / `ops_alert_switch_unreadable`: a pager is wired and its switch is off, or raised and was read as off | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_delivery_failed` / `ops_alert_operator_delivery_failed`: a delivery raised, or did not answer in its time (`TimeoutError`) | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_operator_held`: a kind no table declares, whose message had just been taken for the same company; how many were held since the start | WARNING |

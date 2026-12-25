@@ -120,7 +120,45 @@ def test_a_page_that_did_not_answer_was_not_delivered():
     assert [(a.kind, how_many) for a, how_many in lost] == [("kiln_cold", 1)]
 
 
-def test_a_page_whose_caller_left_is_told_too():
+class Takes(Door):
+    """A destination that answers after ``seconds``."""
+
+    def __init__(self, seconds, answer=True):
+        super().__init__(default=answer)
+        self.seconds = seconds
+
+    async def __call__(self, *given):
+        self.given.append(given)
+        await asyncio.sleep(self.seconds)
+        return self.default
+
+    deliver = __call__
+    record = __call__
+
+
+@pytest.mark.parametrize("answer, how_many", [(True, 0), (False, 1)], ids=["taken", "refused"])
+@pytest.mark.parametrize("at", [0.5, 1.5], ids=["while-it-is-written", "while-it-is-sent"])
+def test_a_caller_that_leaves_loses_its_wait_and_not_the_alert(at, answer, how_many, caplog):
+    sink, pager, operator, lost = Takes(1), Takes(1, answer), Takes(1), []
+
+    async def leave():
+        now = asyncio.get_running_loop().time
+        one = alerter(sink=sink, pager=pager, operator=operator,
+                      on_undelivered=lambda a, n: lost.append((a.tenant_id, n)))
+        work = asyncio.ensure_future(one.raise_alert("kiln_cold", tenant_id="t1"))
+        await asyncio.sleep(at)
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+        left_at = now()
+        await asyncio.sleep(9)
+        return left_at, one._pages, len(one._carried), await one.raise_alert("kiln_cold", tenant_id="t1")
+    assert timed(leave())[0] == (at, {}, 0, False)
+    assert [len(door.given) for door in (sink, pager, operator)] == [1, 1, 1]
+    assert lost == [("t1", 1)] * how_many and said(caplog) == []
+
+
+def test_a_page_whose_caller_left_is_told_when_its_time_is_over():
     lost = []
 
     async def leave():
@@ -130,8 +168,45 @@ def test_a_page_whose_caller_left_is_told_too():
         work.cancel()
         with pytest.raises(asyncio.CancelledError):
             await work
+        assert lost == []
+        await asyncio.sleep(3.5)
         return one._pages
     assert timed(leave())[0] == {} and lost == [("t1", 1)]
+
+
+def test_at_whatever_step_the_caller_leaves_the_alert_is_told_once_or_was_never_raised():
+    ends = set()
+    for step in range(40):
+        doors = Door(), Door(), Door()
+
+        async def leave():
+            one = alerter(sink=doors[0], pager=doors[1], operator=doors[2])
+            work = asyncio.ensure_future(one.raise_alert("kiln_cold", tenant_id="t1"))
+            for _ in range(step):
+                await asyncio.sleep(0)
+            work.cancel()
+            await asyncio.wait({work})
+            for _ in range(40):
+                await asyncio.sleep(0)
+            return bool(one._last)
+        latched = timed(leave())[0]
+        assert [len(door.given) for door in doors] == [latched] * 3, step
+        ends.add(latched)
+    assert ends == {False, True}
+
+
+@pytest.mark.parametrize("where, lines", [("sink", []), ("pager", ["t1"])])
+def test_a_loop_that_ends_says_the_alert_it_cut(where, lines, caplog):
+    lost = []
+
+    async def work():
+        one = alerter(**{where: Hangs()}, on_undelivered=lambda a, _: lost.append(a.tenant_id))
+        waits = asyncio.ensure_future(one.raise_alert("kiln_cold", tenant_id="t1"))
+        for _ in range(9):
+            await asyncio.sleep(0)
+        assert not waits.done()
+    asyncio.run(work())
+    assert said(caplog) == ["event=ops_alert_failed kind=kiln_cold error=CancelledError"] and lost == lines
 
 
 @pytest.mark.parametrize("seconds", [0, -1, math.inf, math.nan, None, True], ids=str)

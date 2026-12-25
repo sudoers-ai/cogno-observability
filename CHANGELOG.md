@@ -39,7 +39,8 @@
   (`docs/ALERTS.md`).
   - `Alerts` writes an alert in every sink and offers it to a pager and to the operator a company named, at
     most once per condition, company and wait. It never raises, and it holds the caller for at most
-    `within_s`: a destination that hangs or breaks neither delays nor silences another.
+    `within_s`: a destination that hangs or breaks neither delays nor silences another. A caller that is
+    cancelled leaves at once, and the alert is still written and told.
   - The evidence of an alert is the words its condition declares and the whole numbers they name. Anything
     else, a telephone number and a code included, is one fixed word in the log, in the audit trail and in the notice. `verbatim_detail=True` keeps the caller's
     text, is dangerous, and is off.

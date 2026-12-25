@@ -320,7 +320,8 @@ class Alerts:
     * ``within_s`` is the most a caller waits, whatever hangs: half of it for the sinks, which are written
       together, then half for the two deliveries, which leave together. Each destination has its own
       time and its own ending, so one that hangs or breaks neither delays nor silences another. It is
-      told to stop, and named.
+      told to stop, and named. A caller that is cancelled leaves at once, and the alert is still written and
+      told, within the same time.
 
     ``now`` is monotonic: a clock that steps neither repeats an alert nor silences one for ever.
     ``verbatim_detail=True`` is DANGEROUS: free text then reaches every sink (see the module)."""
@@ -344,6 +345,7 @@ class Alerts:
         self._verbatim = verbatim_detail is True
         self._last: "dict[tuple[str, str], float]" = {}
         self._pages: "dict[tuple[bool, str], _Pages]" = {}
+        self._carried: "set[asyncio.Future[bool]]" = set()
         self._unnamed = OneOfMany(self._cooldown, self._each_s, self._now)
         #: How many alerts the latch swallowed.
         self.suppressed = 0
@@ -387,12 +389,27 @@ class Alerts:
             if not self._sinks and self._delivery is None and self._operator is None:
                 log.warning("event=ops_alert_unheard kind=%s — no sink and no delivery is wired: this "
                             "line is all there is of it", name)
-            await asyncio.gather(*(self._record(sink, alert) for sink in self._sinks))
-            await asyncio.gather(self._page(alert), self._tell_operator(alert))
-            return True
+            carried = asyncio.ensure_future(self._carry(alert))
+            self._carried.add(carried)             # a task nobody holds can be collected while it runs
+            carried.add_done_callback(self._carried.discard)
+            return await asyncio.shield(carried)
         except Exception as exc:  # noqa: BLE001 — see the docstring
             log.warning("event=ops_alert_failed kind=%s error=%s",
                         declared_name(kind, self._conditions), error_class(exc))
+            return False
+
+    async def _carry(self, alert: Alert) -> bool:
+        """Write it down, then tell. In a task of its own: the latch is already closed, so an alert that ended
+        with its caller would be told to nobody until the next ``cooldown_s``. Only the end of the loop cuts it,
+        and that is said."""
+        try:
+            await asyncio.gather(*(self._record(sink, alert) for sink in self._sinks))
+            await asyncio.gather(self._page(alert), self._tell_operator(alert))
+            return True
+        except BaseException as exc:  # noqa: BLE001 — nobody may be waiting to be told
+            log.warning("event=ops_alert_failed kind=%s error=%s", alert.kind, error_class(exc))
+            if not isinstance(exc, Exception):
+                raise
             return False
 
     async def _record(self, sink: AlertSink, alert: Alert) -> None:
@@ -443,7 +460,7 @@ class Alerts:
             if error is not None:                  # a foreign transport, or one that hangs
                 log.warning("event=ops_alert_delivery_failed kind=%s error=%s", alert.kind,
                             error_class(error))
-        finally:                                   # a caller that was cancelled was not paged for either
+        finally:                                   # a page the end of the loop cut was not taken either
             pages.out -= 1
             pages.said |= answer is True or answer is HELD
             if not pages.out:
