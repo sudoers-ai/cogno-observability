@@ -251,14 +251,16 @@ class LoggingAlertSink:
 
     async def record(self, alert: Alert) -> None:
         condition = self._conditions.get(alert.kind)
-        self._log.warning("event=ops_alert kind=%s tenant=%s detail=%s — %s", alert.kind,
+        self._log.warning("event=ops_alert kind=%s tenant=%s detail=%s — %s",
+                          declared_name(alert.kind, self._conditions),
                           shown(self._digest, alert.tenant_id), alert.detail,
                           condition.who_acts_in(self._language) if condition is not None else "")
 
 
 class AuditAlertSink:
     """The durable sink, over an :class:`~cogno_observability.audit.AuditStore`. The kind is in the
-    ACTION (``<prefix><kind>``), so a histogram by action answers "which outage, how often"."""
+    ACTION (``<prefix><kind>``), so a histogram by action answers "which outage, how often". It is
+    written as the alert has it: :class:`Alerts` has already replaced one that no table declares."""
 
     def __init__(self, audit: Any, *, actor: str, prefix: str = "alert.") -> None:
         self._audit, self._actor, self._prefix = audit, actor, prefix

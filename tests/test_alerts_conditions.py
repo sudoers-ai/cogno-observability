@@ -287,7 +287,7 @@ async def test_the_line_has_the_remedy_and_the_company_only_as_the_host_digests_
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
         (LOG, "WARNING", "event=ops_alert kind=kiln_cold tenant=- detail=n=1 — Light it again."),
         (LOG, "WARNING", "event=ops_alert kind=kiln_cold tenant=#8 detail=n=1 — Rallumez-le."),
-        ("host.alerts", "WARNING", "event=ops_alert kind=other tenant=- detail= — ")]
+        ("host.alerts", "WARNING", "event=ops_alert kind=undeclared_d9298a10 tenant=- detail= — ")]
 
 
 def test_a_digest_that_raises_costs_the_field_and_not_the_line():

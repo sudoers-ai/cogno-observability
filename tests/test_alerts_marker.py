@@ -129,6 +129,7 @@ async def test_nothing_somebody_wrote_leaves_with_an_alert_built_by_hand(caplog)
             alert = Alert(kind, text, "t1")
             out.found.append((alert,))
             await LoggingAlertSink(KINDS).record(alert)
+            await LoggingAlertSink(KINDS).record(Alert(text, text, "t1"))
             await AuditAlertSink(out, actor="watcher").record(alert)
             for alerts in everywhere(out, one):
                 await alerts._operator.deliver(alert)
