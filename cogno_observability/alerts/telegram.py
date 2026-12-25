@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 from cogno_observability.alerts.conditions import Alert, AlertTexts, positive_seconds
 from cogno_observability.alerts.redaction import (MASK, Secret, checked_token, install_token_redaction,
-                                                  mask_tokens)
+                                                  mask_tokens, redact)
 from cogno_observability.exc_log import error_class, http_status
 
 __all__ = ["DEFAULT_API_BASE", "TelegramAlertDelivery", "configured_transport"]
@@ -133,9 +133,11 @@ class TelegramAlertDelivery:
 
     async def send_notice(self, text: str) -> bool:
         """Carry ONE notice the caller composed, not throttled: each is another fact. The caller answers
-        for what the text says; anything shaped like a bot token is taken out of it."""
+        for what the text says; this bot's token, whole or cut, and anything shaped like one are taken
+        out of it."""
         try:
-            accepted, status = await self._post(mask_tokens(text)[:self._texts.max_chars])
+            clean = redact(mask_tokens(text), self._token.reveal())
+            accepted, status = await self._post(clean[:self._texts.max_chars])
             if not accepted:
                 log.warning("event=ops_notice_refused status=%s", status)
             return accepted

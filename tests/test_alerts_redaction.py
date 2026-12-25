@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import io
 import logging
+import pathlib
 import pickle
+import re
 import urllib.parse
 
 import httpx
@@ -84,6 +86,38 @@ def test_a_short_one_is_a_token_in_a_path_and_a_time_is_not_one():
     for text in ("at 12:30", "count=100200300:3", "/bottle/x", "/bot/x", "id 100200300"):
         assert mask_tokens(text) == text
     assert mask_tokens(None) == ""
+
+
+CUT = ([TOKEN[:n] for n in range(11, len(TOKEN))] + [TOKEN[n:] for n in range(1, len(TOKEN) - 7)]
+       + [f"{TOKEN[:15]}...{TOKEN[-9:]}", f"{ONCE[:20]}\u2026", HALF[3:12]])
+
+
+def pieces_of_it(text: str) -> list:
+    return [HALF[n:n + 8] for n in range(len(HALF) - 7) if HALF[n:n + 8] in text]
+
+
+def test_a_token_that_was_cut_is_still_one():
+    for piece in CUT:
+        for text in (f"POST https://h/bot{piece}", f"see {piece} and go", f"'{piece}'", piece):
+            for found in (redact(text, TOKEN), through(TokenRedaction(TOKEN), "%s", (text,), None).getMessage(),
+                          through(TokenRedaction(TOKEN), text, (), None).getMessage()):
+                assert pieces_of_it(found) == [] and MASK in found, text
+                assert "100200300:S" not in found and "%3AS" not in found, text
+
+
+def test_what_is_beside_a_piece_stays_and_a_short_one_is_not_one():
+    assert redact(f"a {HALF[4:20]} b {HALF[:8]}{HALF[9:17]} c", TOKEN) == f"a {MASK} b {MASK}{MASK} c"
+    assert redact(HALF[:7], TOKEN) == HALF[:7] and redact("at 11:30", "1:" + "a" * 20) == "at 11:30"
+    assert redact("99999:x 9999:x", "99999:" + "a" * 20) == f"{MASK} 9999:x"
+    assert redact("9999:x", "9999:" + "a" * 20) == "9999:x"
+    assert redact("x" * 5000 + HALF, TOKEN) == "x" * 5000 + MASK
+
+
+def test_the_token_of_another_bot_is_masked_in_the_clients_lines_too():
+    other = "555666777:" + HALF[::-1]
+    for text in (f"POST https://h/bot{other}/send", f"POST https://h/bot{other[:14]}", f"to {other}"):
+        found = through(TokenRedaction(TOKEN, "<mine>"), text, (), None).getMessage()
+        assert MASK in found and "<mine>" not in found and HALF[::-1][:4] not in found
 
 
 class Unwritable:
@@ -215,6 +249,28 @@ def test_a_record_that_cannot_be_read_becomes_a_fixed_line(msg, args):
     assert record.getMessage() == "HTTP client line [redacted]"
     assert clean(repr(vars(record))) and record.args == () and not hasattr(record, "url")
     assert (record.exc_info, record.exc_text, record.stack_info) == (None, None, None)
+
+
+def test_the_loggers_are_every_one_the_clients_write_on():
+    """A filter holds only on the logger it is installed on, so a name left out is a leak. The names are
+    also read off the installed library, when it is there."""
+    assert CLIENT_LOGGERS == (
+        "httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy",
+        "httpcore.socks", "urllib3.connectionpool", "requests", "aiohttp.client", "urllib3.util.retry",
+        "urllib3.poolmanager", "urllib3.connection", "urllib3.response")
+    assert COMPRESSED_HEADER_LOGGERS == ("hpack.hpack", "hpack.table")
+    home = pathlib.Path(pytest.importorskip("urllib3").__file__).parent
+    writes = {".".join(("urllib3", *path.relative_to(home).with_suffix("").parts))
+              for path in home.rglob("*.py") if "contrib" not in path.parts
+              and re.search(r"^\s+log\.(debug|info|warning|error|exception)\(", path.read_text("utf-8"), re.M)}
+    assert "urllib3.util.retry" in writes and writes <= set(CLIENT_LOGGERS)
+
+
+def test_a_retry_of_the_client_writes_the_path_and_not_the_token(written):
+    retry = pytest.importorskip("urllib3.util.retry")
+    install_token_redaction(TOKEN)
+    retry.Retry(3).increment("POST", f"/bot{TOKEN}/sendMessage", error=OSError("no route"))
+    assert "/bot[token]/sendMessage" in written.getvalue() and clean(written.getvalue())
 
 
 def test_it_is_on_every_logger_once_per_token(written):

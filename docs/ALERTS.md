@@ -26,13 +26,17 @@ tracebacks.
 * The HTTP client's own lines, including the one it writes when a send **works**, are rewritten by a filter
   on each logger in `CLIENT_LOGGERS`: the message, its arguments, the extras, the traceback and the stack.
   The spellings covered are the raw one, percent-encoded once or twice, and the secret half by itself.
+* **A token that was cut is covered too**: the bot's id with whatever is left after its colon, and any piece
+  of the secret half of eight characters or more. A shorter piece, by itself, is left where it is.
+* The token of another bot, on the same loggers, is found by its shape (`mask_tokens`): in a path at any
+  length, and elsewhere from sixteen characters after the colon.
 * A record that cannot be rewritten becomes a fixed line. The loggers that write compressed HTTP/2 headers
   become that line always: no search finds a path inside them.
 * This package's own lines carry a class, a status, a kind and an outcome, nothing else. It never renders an
   exception and never reads the body of an answer.
 * `repr`, `str`, `vars`, `pickle` and `copy` of the delivery show neither the token, the chat nor the
   address.
-* No `Alert` holds anything shaped like a bot token, whoever built it (`mask_tokens`).
+* No `Alert` holds anything shaped like a bot token in its kind or its evidence, whoever built it.
 
 A client the host builds on another library logs under another name: call
 `install_token_redaction(token, loggers=(…))` with it.

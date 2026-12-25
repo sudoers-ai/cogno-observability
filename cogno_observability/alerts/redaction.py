@@ -9,7 +9,9 @@ request a traceback can print. So the token is held at four doors:
   refuses to be pickled or copied;
 * **the HTTP client's log line**: :class:`TokenRedaction`, a filter on every logger an HTTP client is
   known to write a request to. It rewrites the message, its arguments, the extras, the traceback and
-  the stack of a record, and a record it cannot rewrite becomes a fixed line;
+  the stack of a record, and a record it cannot rewrite becomes a fixed line. It knows its own token by
+  value, so a piece of it is found too (a line that was cut, a URL written with an ellipsis), and
+  anybody else's by its shape;
 * **the exception**: this package never renders one. A line carries the CLASS and the HTTP status;
 * **a value somebody hands in**: :func:`mask_tokens` takes out anything shaped like a token, whoever
   it belongs to, before it is stored, logged or sent.
@@ -45,7 +47,8 @@ UNDECLARED = "undeclared"
 #: The loggers an HTTP client writes a request's target to. A logger's filters run only for the records
 #: logged on it, so a child is named by itself.
 CLIENT_LOGGERS: "Tuple[str, ...]" = (*HTTP_CLIENT_LOGGERS, "urllib3.connectionpool", "requests",
-                                     "aiohttp.client")
+                                     "aiohttp.client", "urllib3.util.retry", "urllib3.poolmanager",
+                                     "urllib3.connection", "urllib3.response")
 #: The loggers that write an HTTP/2 request's headers COMPRESSED, at DEBUG. The path is in there and no
 #: search for a token finds it, so every line of theirs becomes the fixed one.
 COMPRESSED_HEADER_LOGGERS: "Tuple[str, ...]" = ("hpack.hpack", "hpack.table")
@@ -59,6 +62,11 @@ _BARE = re.compile(r"(?<!\d)\d{5,20}" + _COLON + r"[A-Za-z0-9_-]{16,}")
 _VALUE = re.compile(r"[^A-Za-z0-9_=.,:+ -]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _MIN_HALF = 16
+#: The shortest piece of a token's secret half that is taken for one. Shorter ones are left, and what is
+#: missing of a real token is then far more than anybody could try.
+_MIN_PIECE = 8
+#: The shortest id that is looked for by itself: "1:" is in every line that holds a time.
+_MIN_ID = 5
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
 #: Nine digits at most: a count fits, and a telephone number with its area does not.
 _NUMBER = re.compile(r"-?[0-9]{1,9}")
@@ -112,12 +120,36 @@ def token_forms(secret: str) -> "Tuple[str, ...]":
     return tuple(sorted(forms, key=lambda f: (-len(f), f)))
 
 
+def _without_pieces(text: str, half: str, marker: str) -> str:
+    """``text`` without any run of at least :data:`_MIN_PIECE` characters of ``half``."""
+    size = _MIN_PIECE
+    pieces = {half[i:i + size] for i in range(len(half) - size + 1)}
+    if not any(piece in text for piece in pieces):
+        return text
+    kept: "List[str]" = []
+    at = 0
+    while at < len(text):
+        if text[at:at + size] not in pieces:
+            kept.append(text[at])
+            at += 1
+            continue
+        while text[at:at + size] in pieces:
+            at += 1
+        at += size - 1
+        kept.append(marker)
+    return "".join(kept)
+
+
 def redact(text: str, secret: str, marker: str = MASK) -> str:
-    """``text`` with every spelling of ``secret`` replaced. An empty secret replaces nothing: matched
-    everywhere, it would turn the log into confetti."""
+    """``text`` with every spelling of ``secret`` replaced, whole or cut: the id and its colon with
+    whatever is left after them, and any piece of the secret half of eight characters or more. An empty
+    secret replaces nothing: matched everywhere, it would turn the log into confetti."""
     for form in token_forms(secret):
         text = text.replace(form, marker)
-    return text
+    bot, _, half = secret.rpartition(":")
+    if len(bot) >= _MIN_ID:
+        text = re.sub(re.escape(bot) + _COLON + r"[A-Za-z0-9_-]*", lambda _found: marker, text)
+    return _without_pieces(text, half, marker)
 
 
 def mask_tokens(text: Any) -> str:
@@ -216,8 +248,8 @@ def evidence(value: Any, words: "AbstractSet[str]" = frozenset()) -> str:
 
 
 class TokenRedaction(logging.Filter):
-    """Take one token out of what an HTTP client logs. Never drops a record, and never lets one through
-    that it could not read."""
+    """Take one token, and anything shaped like one, out of what an HTTP client logs. Never drops a
+    record, and never lets one through that it could not read."""
 
     def __init__(self, secret: str, marker: str = MASK) -> None:
         super().__init__()
@@ -229,9 +261,10 @@ class TokenRedaction(logging.Filter):
         return self._secret.reveal() == secret
 
     def _clean(self, value: Any) -> Any:
-        """``value`` itself when its text does not carry the token, its redacted text when it does."""
+        """``value`` itself when its text carries no token, its redacted text when it does: this filter's
+        own by value, whole or cut, and any other by its shape."""
         text = value if isinstance(value, str) else str(value)
-        redacted = redact(text, self._secret.reveal(), self._marker)
+        redacted = mask_tokens(redact(text, self._secret.reveal(), self._marker))
         return value if redacted == text else redacted
 
     def _rewrite(self, record: logging.LogRecord) -> None:

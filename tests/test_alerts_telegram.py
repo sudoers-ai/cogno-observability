@@ -189,9 +189,9 @@ async def test_without_a_clock_the_wait_is_of_the_machine():
 async def test_a_notice_is_not_held_and_has_an_end_and_no_token():
     client = Client()
     one = pager(client)
-    for text in ("first", "x" * 900, f"see /bot{TOKEN}/y"):
+    for text in ("first", "x" * 900, f"see /bot{TOKEN}/y", f"see {TOKEN[:20]}"):
         assert await one.send_notice(text) is True
-    assert [c[2]["text"] for c in client.sent] == ["first", "x" * 300, "see /bot[token]/y"]
+    assert [c[2]["text"] for c in client.sent] == ["first", "x" * 300, "see /bot[token]/y", "see [token]"]
 
 
 async def test_what_is_not_an_alert_is_a_line_and_not_a_raise(caplog):
