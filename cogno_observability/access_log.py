@@ -64,7 +64,7 @@ WEBSOCKET_LOGGER = "uvicorn.error"
 #: The two loggers of the server that carry a request target.
 SERVER_LOGGERS: Tuple[str, ...] = (ACCESS_LOGGER, WEBSOCKET_LOGGER)
 
-#: The logger of ``cogno_sync``'s rate limiter: ``event=rate_limited key=… path=<path>`` on every
+#: The logger of ``cogno_sync``'s rate limiter: its ``rate_limited`` line (``key=… path=<path>``) on every
 #: 429, outside the access logger. A host whose limited prefix holds a secret route installs the
 #: redaction here too.
 RATE_LIMIT_LOGGER = "cogno_sync.asgi"
