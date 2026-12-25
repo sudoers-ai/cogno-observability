@@ -32,8 +32,8 @@ tracebacks.
   length, and elsewhere from sixteen characters after the colon.
 * A record that cannot be rewritten becomes a fixed line. The loggers that write compressed HTTP/2 headers
   become that line always: no search finds a path inside them.
-* This package's own lines carry a class, a status, a kind and an outcome, nothing else. It never renders an
-  exception and never reads the body of an answer.
+* This package's own lines carry no URL and no text of an exception: of an error they have its class and its
+  HTTP status. It never reads the body of an answer. What else a line has is in `LOGGING.md`.
 * `repr`, `str`, `vars`, `pickle` and `copy` of the delivery show neither the token, the chat nor the
   address.
 * No `Alert` holds anything shaped like a bot token in its kind or its evidence, whoever built it.
@@ -135,6 +135,20 @@ answers an outcome, and `delivering()` answering `True` means a notice may leave
   answers.
 
 The host being down is outside this: a dead process sends nothing. Watch it from another machine.
+
+## What is kept, and for how long
+
+This package deletes nothing, so nothing it hands over expires by itself. The retention is the host's.
+
+* **The audit rows** (`AuditAlertSink`, and the `audit` of `TenantOperatorDelivery`) name a company and, for a
+  message that was sent, its operator, who is a person. Decide how long they stay, and delete them there.
+* **The rows of the notices** are the ledger of the incidents. The monitor reads back `lookback_days`, so keep
+  them at least that long. A process that starts when the row of an open incident is gone, or is older than
+  that, does not know of it: what is still failing is told again as a new incident, and what has recovered is
+  never said to have ended.
+* **In memory** an alert leaves its kind and its company in the latch until the first alert raised after
+  `cooldown_s`, and the pager keeps one moment per condition. Neither is written anywhere.
+* **With `verbatim_detail=True`** the text of the caller lasts as long as the log and the audit trail do.
 
 ## Log lines
 

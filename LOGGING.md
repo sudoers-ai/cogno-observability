@@ -74,9 +74,17 @@ compares them in both directions.
 
 ## What the alerts write
 
-An alert that could not be delivered is a line, never an exception. A company and an operator go as the
-digest the host passes, `-` without one; an error is its CLASS. No line carries a text a person reads, a
-token, a chat or an address.
+An alert that could not be delivered is a line, never an exception. A line carries a kind, an outcome, a
+reason, the CLASS of an error, an HTTP status, a number, or a name of the host's own code (a source, a hook,
+the class of a transport). A kind, a target or a subject nobody declared goes as a digest of its name.
+
+`ops_alert` carries two things more: the remedy, which is the host's own text (`who_acts`), and the evidence,
+which is declared words and whole numbers. **With `verbatim_detail=True` the evidence is whatever the caller
+wrote**: that option is dangerous, and off.
+
+A company and an operator go as what the host's `digest` answers, and as `-` without one: a `digest` that
+answers the id writes the id. No line of this package carries the message a person received, the text of an
+exception, a chat, an address or a token.
 
 | Logger | Event | Level |
 |---|---|---|
@@ -105,5 +113,9 @@ token, a chat or an address.
 | `cogno_observability.alerts.availability` | `availability_read_failed` / `availability_bad_interval` / `counted_notice_failed`: a live read, a setting or a counted notice | WARNING |
 | `cogno_observability.alerts.availability` | `counted_notice_refused`: a count for no company | WARNING |
 
-`alerts.redaction` writes no line. It rewrites the HTTP client's, and one it cannot rewrite reads
-`HTTP client line [redacted]`.
+`alerts.redaction` writes no line. It rewrites those of the HTTP clients in `CLIENT_LOGGERS`, and one it
+cannot rewrite reads `HTTP client line [redacted]`. Of a token that was cut, a piece shorter than eight
+characters of its secret half is left where it is.
+
+`tests/test_alerts_marker.py` plants one invented word and one invented number in every free field of every
+alert, with the options at their defaults, and finds neither in a line, a row or a message.

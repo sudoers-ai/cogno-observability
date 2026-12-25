@@ -90,6 +90,17 @@ PostgreSQL wrote the rows (`STAMP_SQL`).
 uncertain, through the table the host passes. A class the table does not know is uncertain: doubt is
 never counted as kept.
 
+## What is kept, and for how long
+
+It writes nothing and it deletes nothing. What it returns lasts as long as the caller keeps it.
+
+* **The document of a day** (`day_counters`) and the `report` are counts and rates, with no contact, session
+  or turn in them. They can outlive the conversations they were counted from.
+* **A classified turn** (`OutcomeTurn`) and the list `PairCheck.refused` name a contact's scope and session,
+  and a row of `bucket_rows` carries what was said in the turn. Keep none of them longer than the
+  conversations themselves.
+* A trace the host has deleted is a turn the audit cannot see: it is counted in `traces_missing`.
+
 ## What it does not decide
 
 * which tenant a scope belongs to: `skip_scope(scope)` must answer `False` for a scope to be read;
