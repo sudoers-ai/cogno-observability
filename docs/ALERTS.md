@@ -109,8 +109,10 @@ runs on the loop can end it.
   and is said (`build_transport`, `ops_alert_delivery_disabled`).
 * `api_base` is an `https` address. `allow_http=True` accepts one without TLS, and the token then crosses the
   network in the clear.
-* Waits are finite and above zero. The carrier's own wait is per condition, whatever the company, and starts
-  when a page was taken: one that never arrived silences nothing.
+* Waits are finite and above zero. The carrier's own wait is per condition, whatever the company. The slot is
+  taken before the page is sent, so fifty companies that lose one provider at the same moment are one page;
+  the wait counts from when the carrier took it. A page that was refused, failed or was cut short gives the
+  slot back: it held only the alerts that came while it was on its way.
 
 ## A process that watches itself
 

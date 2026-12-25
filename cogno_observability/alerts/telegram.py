@@ -12,7 +12,9 @@ held at. A line of this module carries the class of an exception and an HTTP sta
 the BODY of an answer is never read: a provider's free text lives there.
 
 **The throttle is per CONDITION.** Ten tenants that lose one provider in one minute are ten audit rows
-and one page. It arms on ACCEPTANCE: a page that never arrived silenced nothing.
+and one page. The page's slot is taken BEFORE it is sent, in one step, so ten that come at the same
+moment are one page too. A page that was not taken, for whatever reason, gives its slot back: the next
+alert of that condition is sent, and only those that came while it was on its way were held by it.
 """
 
 from __future__ import annotations
@@ -75,7 +77,8 @@ class TelegramAlertDelivery:
         self._timeout = positive_seconds("timeout_s", timeout_s)
         self._language_of = language_of
         self._now = now or time.monotonic
-        self._last: "dict[str, float]" = {}
+        #: One slot per condition: ``[when]``, held by the send that put it there.
+        self._slots: "dict[str, list[float]]" = {}
         #: How many sends the throttle swallowed.
         self.suppressed = 0
         install_token_redaction(token, marker=marker)
@@ -83,9 +86,18 @@ class TelegramAlertDelivery:
     def __repr__(self) -> str:
         return f"<{type(self).__name__}>"
 
-    def _due(self, kind: str) -> bool:
-        last = self._last.get(kind)
-        return last is None or (self._now() - last) >= self._cooldown
+    def _reserve(self, kind: str) -> "Optional[list[float]]":
+        """The slot of ``kind``, when it is free. Nothing is awaited between the look and the taking."""
+        now, held = self._now(), self._slots.get(kind)
+        if held is not None and now - held[0] < self._cooldown:
+            return None
+        slot = self._slots[kind] = [now]
+        return slot
+
+    def _release(self, kind: str, slot: "list[float]") -> None:
+        """Give ``slot`` back, unless another send holds that condition by now."""
+        if self._slots.get(kind) is slot:
+            del self._slots[kind]
 
     async def _language(self) -> str:
         try:
@@ -99,15 +111,21 @@ class TelegramAlertDelivery:
         retry in the one case where retrying is wrong."""
         try:
             kind = self._texts.kind_of(alert)
-            if not self._due(kind):
+            slot = self._reserve(kind)
+            if slot is None:
                 self.suppressed += 1
                 return False
-            accepted, status = await self._post(self._texts.render(alert, await self._language()))
-            if accepted:
-                self._last[kind] = self._now()
-                return True
-            log.warning("event=ops_alert_delivery_refused kind=%s status=%s", kind, status)
-            return False
+            accepted, status = False, 0
+            try:
+                accepted, status = await self._post(self._texts.render(alert, await self._language()))
+            finally:                               # a send that was cancelled gives it back too
+                if accepted:
+                    slot[0] = self._now()
+                else:
+                    self._release(kind, slot)
+            if not accepted:
+                log.warning("event=ops_alert_delivery_refused kind=%s status=%s", kind, status)
+            return accepted
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_delivery_failed kind=%s error=%s status=%s",
                         self._texts.kind_of(alert), error_class(exc), http_status(exc))

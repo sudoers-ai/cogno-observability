@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from types import SimpleNamespace as Row
 
 import pytest
 
-from cogno_observability.alerts import Alert, TelegramAlertDelivery, configured_transport
-from alerts_fixtures import BOX, TEXTS, TOKEN, Boom, Clock
+from cogno_observability.alerts import Alert, Alerts, TelegramAlertDelivery, configured_transport
+from alerts_fixtures import BOX, CONDITIONS, TEXTS, TOKEN, Boom, Clock, Door, timed
 
 
 class Client:
@@ -98,6 +99,84 @@ async def test_the_wait_is_per_condition_and_starts_when_the_page_was_taken():
     clock.at = 1060
     assert await one.deliver(Alert("kiln_cold")) is True
     assert one.suppressed == 2 and len(client.sent) == 5
+
+
+class Slow(Client):
+    """A client that takes ``seconds`` before each answer."""
+
+    def __init__(self, *answers, seconds=1.0):
+        super().__init__(*answers)
+        self.seconds = seconds
+
+    async def request(self, method, url, *, json):
+        self.sent.append((method, url, json))
+        await asyncio.sleep(self.seconds)
+        answer = self.answers.pop(0) if self.answers else 200
+        if isinstance(answer, Exception):
+            raise answer
+        return Row(status_code=answer)
+
+
+def test_fifty_companies_at_the_same_moment_are_one_page():
+    client, sink = Slow(), Door()
+
+    async def all_at_once():
+        one = pager(client, now=lambda: asyncio.get_running_loop().time())
+        alerts = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, sinks=[sink], delivery=one,
+                        armed=lambda: True)
+        raised = await asyncio.gather(*(alerts.raise_alert("kiln_cold", tenant_id=f"t{n}")
+                                        for n in range(50)))
+        assert await one.deliver(Alert("van_lost", tenant_id=BOX)) is True    # another condition's is its own
+        return raised, one.suppressed
+    (raised, held), _ = timed(all_at_once())
+    assert raised == [True] * 50 and len(sink.given) == 50
+    assert [c[2]["text"].split("\n")[1] for c in client.sent] == ["The kiln went cold.",
+                                                                "The van does not answer."]
+    assert held == 49
+
+
+@pytest.mark.parametrize("failure", [503, Boom()], ids=["refused", "raised"])
+def test_a_page_that_was_not_taken_gives_its_slot_back(failure):
+    client = Slow(failure, 200)
+
+    async def one_then_another():
+        one = pager(client, now=lambda: asyncio.get_running_loop().time())
+        first = await asyncio.gather(*(one.deliver(Alert("kiln_cold", tenant_id=t)) for t in ("t1", "t2")))
+        return first, [await one.deliver(Alert("kiln_cold", tenant_id=t)) for t in ("t3", "t4")]
+    (first, then), _ = timed(one_then_another())
+    assert first == [False, False] and then == [True, False] and len(client.sent) == 2
+
+
+def test_a_page_cut_short_gives_its_slot_back():
+    client = Slow(seconds=3600)
+
+    async def cut():
+        one = pager(client, now=lambda: asyncio.get_running_loop().time())
+        alerts = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=1, delivery=one, armed=lambda: True,
+                        within_s=4)
+        await alerts.raise_alert("kiln_cold", tenant_id="t1")
+        await asyncio.sleep(0)
+        client.seconds = 0
+        return await one.deliver(Alert("kiln_cold", tenant_id="t2"))
+    assert timed(cut())[0] is True and len(client.sent) == 2
+
+
+def test_the_wait_counts_from_when_the_page_was_taken_and_a_slot_is_given_back_by_its_owner():
+    client = Slow(seconds=50)
+
+    async def late():
+        one = pager(client, now=lambda: asyncio.get_running_loop().time())
+        assert await one.deliver(Alert("kiln_cold", tenant_id="t1")) is True          # taken at 50
+        await asyncio.sleep(59)
+        early = await one.deliver(Alert("kiln_cold", tenant_id="t2"))                 # 109: still held
+        client.answers[:], client.seconds = [500, 200], 70
+        await asyncio.sleep(1)
+        slow = asyncio.ensure_future(one.deliver(Alert("kiln_cold", tenant_id="t3")))  # 110 to 180, refused
+        await asyncio.sleep(61)
+        client.seconds = 30
+        second = await one.deliver(Alert("kiln_cold", tenant_id="t4"))                # 171 to 201, taken
+        return early, await slow, second, await one.deliver(Alert("kiln_cold", tenant_id="t5"))
+    assert timed(late())[0] == (False, False, True, False)
 
 
 async def test_without_a_clock_the_wait_is_of_the_machine():
