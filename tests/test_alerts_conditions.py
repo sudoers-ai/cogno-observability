@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 
@@ -206,6 +207,44 @@ async def test_nothing_escapes(caplog):
 def test_an_alerter_that_would_flood_or_fall_silent_is_refused(settings):
     with pytest.raises(ValueError):
         alerts(**settings)
+
+
+async def never(*_given):
+    raise AssertionError("it is called and not awaited, so it never runs")
+
+
+async def never_too(*_given):
+    yield
+
+
+class Never:
+    async def __call__(self, *_given):
+        raise AssertionError("neither does this one")
+
+    async def method(self, *_given):
+        raise AssertionError("nor this")
+
+
+@pytest.mark.parametrize("where", ["on_undelivered", "armed"])
+@pytest.mark.parametrize("hook", [never, never_too, Never(), Never().method, functools.partial(never, 1),
+                                  functools.partial(functools.partial(Never(), 1), 2)],
+                         ids=["function", "generator", "object", "method", "partial", "partial-of-an-object"])
+def test_a_hook_that_would_never_run_is_refused_when_it_is_given(where, hook):
+    with pytest.raises(TypeError, match=f"^{where}: "):
+        alerts(**{where: hook})
+
+
+async def test_a_plain_hook_is_taken_whatever_it_is():
+    class Counter:
+        told = 0
+
+        def __call__(self, _alert, how_many):
+            self.told += how_many
+    count = Counter()
+    for hook in (count, count.__call__, functools.partial(count), lambda *told: count(*told)):
+        await alerts(delivery=Door(False), armed=lambda: True, on_undelivered=hook).raise_alert(
+            "kiln_cold", tenant_id="t1")
+    assert count.told == 4
 
 
 # ── carrying ────────────────────────────────────────────────────────────────────────────────

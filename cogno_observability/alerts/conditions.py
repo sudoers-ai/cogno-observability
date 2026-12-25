@@ -32,6 +32,8 @@ and stays there. It is for a deployment whose every caller passes a closed word 
 from __future__ import annotations
 
 import asyncio
+import functools
+import inspect
 import logging
 import re
 import time
@@ -49,8 +51,8 @@ from cogno_observability.exc_log import error_class
 
 __all__ = ["Alert", "AlertDelivery", "AlertFrame", "AlertSink", "AlertTexts", "Alerts",
            "AuditAlertSink", "Condition", "LoggingAlertSink", "build_transport", "fill", "group_of",
-           "kind_name", "of_the_deployment", "pick", "positive_seconds", "raise_if_wired", "reserved_id",
-           "shown"]
+           "kind_name", "of_the_deployment", "pick", "plain_hook", "positive_seconds", "raise_if_wired",
+           "reserved_id", "shown"]
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +74,19 @@ def positive_seconds(name: str, value: Any) -> float:
     if not 0 < value < 1e12:                       # NaN is on neither side of anything
         raise ValueError(f"{name}: a finite number of seconds above zero")
     return float(value)
+
+
+def plain_hook(name: str, hook: Any) -> Any:
+    """``hook``, which is called and never awaited. One declared ``async def`` would never run, and nobody
+    would be told, so it is refused (a ``TypeError``): a function, a method, an object or a ``partial`` of one."""
+    call = hook
+    while isinstance(call, functools.partial):
+        call = call.func
+    for one in (call, getattr(type(call), "__call__", None)):
+        if inspect.iscoroutinefunction(one) or inspect.isasyncgenfunction(one):
+            raise TypeError(f"{name}: a plain function, because it is called and not awaited; one declared "
+                            "`async def` would never run")
+    return hook
 
 
 def reserved_id(deployment_id: Any) -> str:
@@ -321,7 +336,7 @@ class Alerts:
     * ``on_undelivered(alert, how_many)`` is told when the pager took no page of a condition, for the host
       that counts how often its own pager failed. The alerts of one condition that were out at the same
       moment are one call, with how many they were, and one the pager HELD, because a page had said it, is
-      no failure;
+      no failure. It is called and not awaited, like ``armed``: one declared ``async def`` is refused here;
     * ``within_s`` is the most a caller waits, whatever hangs: half of it for the sinks, which are written
       together, then half for the two deliveries, which leave together. Each destination has its own
       time and its own ending, so one that hangs or breaks neither delays nor silences another. It is
@@ -344,8 +359,9 @@ class Alerts:
         self._cooldown = positive_seconds("cooldown_s", cooldown_s)
         self._each_s = positive_seconds("within_s", within_s) / 2
         self._sinks = tuple(sinks)
-        self._delivery, self._armed, self._operator = delivery, armed, operator_delivery
-        self._on_undelivered = on_undelivered
+        self._delivery, self._operator = delivery, operator_delivery
+        self._armed = plain_hook("armed", armed)
+        self._on_undelivered = plain_hook("on_undelivered", on_undelivered)
         self._now = now or time.monotonic
         self._verbatim = verbatim_detail is True
         self._last: "dict[tuple[str, str], float]" = {}

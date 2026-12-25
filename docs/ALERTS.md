@@ -128,7 +128,8 @@ never that work's problem.
   alerts of it were out at that moment. One taken page says it for all of them, and nothing is called. One the
   pager held, because a page had said it before, is not a failure: `deliver` answers `HELD` for it.
 * A switch (`armed`) that raises is read as off, and a hook that raises is a line. Neither keeps the operator
-  from being told.
+  from being told. Both are called and never awaited, so one declared `async def` is a `TypeError` when `Alerts`
+  is built. A `lambda` that calls an `async` function cannot be seen there: start its task yourself.
 
 A destination that blocks the event loop itself (a synchronous call that waits) is outside this: nothing that
 runs on the loop can end it.

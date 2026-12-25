@@ -55,6 +55,8 @@
     `ops_alert_delivery_held`, with the count and the company as the host's `digest`. `on_undelivered` is
     called once, with how many, when none was, and never for one that was held. The HTTP clients' own lines
     lose the bot token, whole or cut, and a line that cannot be rewritten is replaced.
+  - A hook that raises is a line, `ops_alert_hook_failed`. One declared `async def` would never run, so
+    `Alerts` refuses it when it is built, and an `armed` that is one too (`TypeError`).
   - `AvailabilityMonitor` turns readings into incidents, each told once with its recovery, over rows the
     host stores: a restart adopts what is open. Every source, read and notice has its own time, and what a
     source that did not answer speaks for is `unmeasured`, never the last thing it said.
