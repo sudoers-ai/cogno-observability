@@ -32,8 +32,9 @@ product as a parameter:
 * :mod:`cogno_observability.audit` — the audit trail's port, its event and an in-memory store.
 * :mod:`cogno_observability.events` — :class:`TurnEvent` and the :class:`MetricsSink` seam itself,
   the sinks that need no backend, and :func:`configure_logging` with the request context.
-* :mod:`cogno_observability.access_log` — the lines OTHER libraries write (the server's access line,
-  the HTTP client's, the memory library's) with every credential and contact id out of them.
+* :mod:`cogno_observability.access_log` — the lines OTHER libraries write: the server's without the
+  query values and the path segments a host calls secret, the HTTP client's without path or query, the
+  memory library's without contact or name.
 * :mod:`cogno_observability.prompt_capture` — one redacted section of the voice's prompt around a
   flagged turn, its expiry and the loop that enforces it. Not re-exported: a host imports it on
   purpose (``docs/PROMPT_CAPTURE.md`` says what stays in a captured section).

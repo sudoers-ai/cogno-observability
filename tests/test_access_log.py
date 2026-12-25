@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import pathlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,8 +22,9 @@ from cogno_observability import access_log as AL
 from cogno_observability.access_log import (ACCESS_LOGGER, HTTP_CLIENT_LINE_UNREADABLE,
                                             HTTP_CLIENT_LOGGERS, MEMORY_LIBRARY_LINE_UNREADABLE,
                                             MEMORY_LIBRARY_LOGGERS, RATE_LIMIT_LOGGER,
-                                            AccessLogRedaction, HttpClientRedaction,
-                                            MemoryLibraryRedaction, SecretRoute,
+                                            SERVER_LOGGERS, WEBSOCKET_LOGGER, AccessLogRedaction,
+                                            HttpClientRedaction, MemoryLibraryRedaction,
+                                            SecretRoute, ensure_access_log_redaction,
                                             install_access_log_redaction,
                                             install_http_client_redaction,
                                             install_memory_library_redaction, redact_http_client,
@@ -55,7 +57,7 @@ def digest(value: str) -> str:
 @pytest.fixture
 def bare(monkeypatch):
     """Every logger this module filters, with NO filter, and the root restored afterwards."""
-    for name in (ACCESS_LOGGER, RATE_LIMIT_LOGGER, *HTTP_CLIENT_LOGGERS, *MEMORY_LIBRARY_LOGGERS):
+    for name in (*SERVER_LOGGERS, RATE_LIMIT_LOGGER, *HTTP_CLIENT_LOGGERS, *MEMORY_LIBRARY_LOGGERS):
         monkeypatch.setattr(logging.getLogger(name), "filters", [])
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", list(root.handlers))
@@ -66,6 +68,18 @@ def _everything(record: logging.LogRecord) -> str:
     """All a handler can read off the record: the message, the parts it is made of, the rest."""
     return "\n".join([record.getMessage(), str(record.msg), repr(record.args),
                       repr({k: v for k, v in vars(record).items() if k not in ("msg", "args")})])
+
+
+#: The formats uvicorn's WebSocket protocols write, on the logger they write them on.
+WEBSOCKET_LINES = ('%s - "WebSocket %s" [accepted]', '%s - "WebSocket %s" 403')
+
+
+def _websocket(caplog, fmt: str, target: str) -> logging.LogRecord:
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger=WEBSOCKET_LOGGER)
+    logging.getLogger(WEBSOCKET_LOGGER).info(fmt, "127.0.0.1:5000", target)
+    (record,) = [r for r in caplog.records if r.name == WEBSOCKET_LOGGER]
+    return record
 
 
 def _access(caplog, method: str, target: str) -> logging.LogRecord:
@@ -102,12 +116,88 @@ def test_no_secret_of_the_table_reaches_the_access_record(bare, caplog, case):
     leaked = _everything(_access(caplog, method, target))
     for secret in secrets:                          # the PAIR: without the filter the leak is real
         assert secret in leaked
-    install_access_log_redaction(ROUTES)
+    install_access_log_redaction(ROUTES, mask_query=False)      # what the ROWS mask, on their own
     record = _access(caplog, method, target)
     for secret in secrets:
         assert secret not in _everything(record), secret
     assert record.getMessage() == f'127.0.0.1:5000 - "{method} {expected} HTTP/1.1" 200'
     assert len(record.args) == 5                    # uvicorn's formatter unpacks five
+
+
+# ── the default: no value of a query, on both lines of the server ────────────────────────────
+
+def test_with_nothing_configured_no_query_value_reaches_a_record(bare, caplog):
+    target = f"/api/none/classified?token={TOKEN}&limit=30&token={KEY}x&{CODE}"
+    shown = "/api/none/classified?token=[redacted]&limit=[redacted]&token=[redacted]&[redacted]"
+    assert TOKEN in _everything(_access(caplog, "GET", target))
+    assert all(TOKEN in _everything(_websocket(caplog, f, target)) for f in WEBSOCKET_LINES)
+    install_access_log_redaction()
+    record = _access(caplog, "GET", target)
+    assert record.getMessage() == f'127.0.0.1:5000 - "GET {shown} HTTP/1.1" 200'
+    records = [record]
+    for fmt in WEBSOCKET_LINES:
+        records.append(_websocket(caplog, fmt, target))
+        assert records[-1].getMessage() == fmt % ("127.0.0.1:5000", shown)
+    for r in records:
+        assert not [s for s in (TOKEN, KEY, CODE, "30") if s in r.getMessage() + repr(r.args)]
+
+
+@pytest.mark.parametrize("target,expected", [
+    ("/a?limit=30&Offset=0&code=x", "/a?limit=30&Offset=0&code=[code]"),            # kept, by a row
+    (f"/a?li%6Dit=30&limits={TOKEN}", "/a?li%6Dit=30&limits=[redacted]"),           # decoded, whole
+    (f"/a?x={TOKEN}?limit=30&fresh", "/a?x=[redacted]&fresh"),                      # one query, not two
+    (f"/a?token={TOKEN}#{KEY}", "/a?token=[redacted]"),
+    (f"/a?q=it's{TOKEN}\"{KEY}", "/a?q=[redacted]"),                                # no quote ends it
+    ("/a?&&token=", "/a?&&token=[redacted]"),
+    ("/a?", "/a?"), ("/a", "/a"),
+])
+def test_what_is_kept_is_what_the_host_named(target, expected):
+    keeping = AccessLogRedaction([SecretRoute("/a", query=("code",))],
+                                 keep_query=("LIMIT", "offset", "fresh"))
+    assert keeping.redact(f"GET {target} HTTP/1.1") == f"GET {expected} HTTP/1.1"
+
+
+def test_a_row_wins_over_a_kept_name_and_a_path_segment_is_a_rows_to_mask():
+    redaction = AccessLogRedaction(ROUTES, keep_query=("code",))
+    assert redaction.redact(f"/api/callback?code={CODE}") == "/api/callback?code=[code]"
+    assert redaction.redact("/api/other?code=7") == "/api/other?code=7"
+    assert AccessLogRedaction().redact(f"/hook/{KEY}?a=1") == f"/hook/{KEY}?a=[redacted]"
+
+
+@pytest.mark.parametrize("fmt,name", [("%(path)s %(n)d", "path"), ("event=x path=%(path)s", "path")])
+def test_args_given_as_a_dict_are_rewritten_in_their_shape(fmt, name):
+    record = _record(fmt, ({name: f"/hook/{KEY}?token={TOKEN}", "n": 7},))
+    assert isinstance(record.args, dict)                        # what logging makes of one mapping
+    assert KEY in record.getMessage()
+    assert AccessLogRedaction(ROUTES).filter(record) is True
+    assert record.args == {name: "/hook/[key]?token=[redacted]", "n": 7} and record.msg == fmt
+    assert record.getMessage() == fmt % {name: "/hook/[key]?token=[redacted]", "n": 7}
+
+
+def test_the_default_is_there_until_a_host_says_otherwise_in_either_order(bare):
+    def of(name: str) -> "list[tuple]":
+        return [(f.routes, f.keep_query, f.mask_query) for f in logging.getLogger(name).filters]
+    safe, theirs = ((), frozenset(), True), (ROUTES, frozenset({"limit"}), True)
+    ensure_access_log_redaction()
+    ensure_access_log_redaction()
+    assert [of(n) for n in SERVER_LOGGERS] == [[safe], [safe]]
+    install_access_log_redaction(ROUTES, ACCESS_LOGGER, keep_query=("limit",))     # one name
+    assert [of(n) for n in SERVER_LOGGERS] == [[theirs], [safe]]
+    ensure_access_log_redaction()                                                  # and after it
+    assert [of(n) for n in SERVER_LOGGERS] == [[theirs], [safe]]
+    install_access_log_redaction(ROUTES, keep_query=("limit",))                    # both, by default
+    assert [of(n) for n in SERVER_LOGGERS] == [[theirs], [theirs]]
+
+
+def test_the_websocket_logger_is_the_one_the_server_writes_that_line_on():
+    """Read off uvicorn's own source, where it is installed."""
+    package = pathlib.Path(pytest.importorskip("uvicorn").__file__).parent
+    protocols = [p.read_text(encoding="utf-8")
+                 for p in (package / "protocols" / "websockets").glob("*_impl.py")]
+    writing = [s for s in protocols if '"WebSocket %s"' in s]
+    assert writing and all(f'getLogger("{WEBSOCKET_LOGGER}")' in s for s in writing)
+    assert not [s for s in writing if ACCESS_LOGGER in s]
+    assert all(any(f in s for s in writing) for f in WEBSOCKET_LINES)
 
 
 _URL = f"https://files.example.org/v1/courses/{KEY}/students?pageToken={TOKEN}&pageSize=30"
@@ -117,6 +207,30 @@ def _get_through_httpx() -> None:
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
     with httpx.Client(transport=transport) as client:
         assert client.get(_URL).status_code == 200
+
+
+@pytest.mark.parametrize("url", [
+    f"https://files.example.org/v1/it's/{KEY}/x?pageToken={TOKEN}",                 # in the path
+    f"https://files.example.org/v1/x?q=it's&pageToken={TOKEN}&key={KEY}",           # in the query
+    f"https://o'user:{KEY}@files.example.org/v1/x?pageToken={TOKEN}",               # in the userinfo
+    f"https://files.example.org/v1/x?q='{KEY}'&r=(b'{TOKEN}')]",
+])
+def test_a_quotation_mark_in_an_outbound_url_is_no_boundary(bare, caplog, url):
+    """The client's real line, for a URL that holds a character its grammar allows."""
+    def get() -> logging.LogRecord:
+        caplog.clear()
+        with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as client:
+            client.get(url)
+        (record,) = [r for r in caplog.records if r.name == "httpx"]
+        return record
+    caplog.set_level(logging.DEBUG, logger="httpx")
+    said = _everything(get())
+    assert KEY in said and TOKEN in said and "'" in url
+    install_http_client_redaction()
+    record = get()
+    assert record.getMessage() == ('HTTP Request: GET https://files.example.org/[redacted] '
+                                   '"HTTP/1.1 200 OK"')
+    assert KEY not in _everything(record) and TOKEN not in _everything(record)
 
 
 def test_no_path_and_no_query_string_of_an_outbound_url_reaches_a_record(bare, caplog):
@@ -201,7 +315,8 @@ def test_no_contact_and_no_name_of_the_memory_library_reaches_a_record(bare, cap
 
 # ── the access line: the rule's edges ────────────────────────────────────────────────────────
 
-REDACTION = AccessLogRedaction(ROUTES)
+#: The rows on their own; what the default adds to them has its tests above.
+REDACTION = AccessLogRedaction(ROUTES, mask_query=False)
 
 
 @pytest.mark.parametrize("target", [
@@ -222,6 +337,7 @@ def test_a_line_with_nothing_of_the_table_is_byte_for_byte_the_servers(target):
     (f"/api/callback?code={CODE}&CODE={CODE}x", "/api/callback?code=[code]&CODE=[code]"),
     (f"/hook/{KEY}?next=/hook/{KEY}", "/hook/[key]?next=/hook/[key]"),  # nested in the query
     (f"{ADMIN}/people/{PERSON}@host/toggle", f"{ADMIN}/people/[person_id]/toggle"),
+    (f"/hook/a'{KEY}\"{KEY}/x", "/hook/[key]/x"),                       # a decoded path's quotes
 ])
 def test_the_rules_edges(target, expected):
     assert REDACTION.redact(f"GET {target} HTTP/1.1") == f"GET {expected} HTTP/1.1"
@@ -234,10 +350,13 @@ def test_a_row_masks_only_the_parameters_it_names():
     assert first.redact("GET /t/1/p/2/q HTTP/1.1") == "GET /t/[a]/p/2/q HTTP/1.1"
 
 
-def test_a_table_that_masks_nothing_is_refused():
+def test_a_configuration_that_masks_nothing_is_refused_and_an_empty_table_is_not_one():
     """A filter that looks installed and masks nothing is worse than none."""
-    with pytest.raises(ValueError, match="empty"):
-        AccessLogRedaction([])
+    assert AccessLogRedaction([]).redact("/a?b=c") == "/a?b=[redacted]"
+    with pytest.raises(ValueError, match="nothing would be masked"):
+        AccessLogRedaction([], mask_query=False)
+    with pytest.raises(ValueError, match="keep_query"):
+        AccessLogRedaction(ROUTES, keep_query=("limit",), mask_query=False)
     with pytest.raises(ValueError, match="token"):
         AccessLogRedaction([SecretRoute("/hook/{key}", path=("token",))])
     with pytest.raises(ValueError, match="no path and no query"):
@@ -256,17 +375,31 @@ def test_a_finished_message_is_rewritten_and_a_format_string_with_args_never_is(
 
 
 def test_a_redaction_that_raises_costs_the_process_nothing(monkeypatch):
-    redaction = AccessLogRedaction(ROUTES)
-    monkeypatch.setattr(redaction, "redact", lambda text: 1 / 0)
-    assert redaction.filter(_record("%s", ("x",))) is True
+    """The filter ASKED for the rewrite, it raised, and the record goes on whole; the next line is
+    rewritten as if nothing had happened."""
+    redaction, asked = AccessLogRedaction(ROUTES), []
+
+    def raising(text):
+        asked.append(text)
+        raise ZeroDivisionError
+    with monkeypatch.context() as broken:
+        broken.setattr(redaction, "redact", raising)
+        for record, first in ((_record("%s %d", ("x", 7)), "x"), (_record("done", None), "done"),
+                              (_record("%(a)s", ({"a": "y"},)), "y")):
+            said = record.getMessage()
+            assert redaction.filter(record) is True and record.getMessage() == said
+            assert asked.pop() == first and asked == []
+    after = _record("%s %d", (f"/hook/{KEY}", 7))
+    assert redaction.filter(after) is True and after.args == ("/hook/[key]", 7)
 
 
 def test_it_is_installed_once_per_table_and_two_tables_both_mask(bare):
     logger = logging.getLogger(RATE_LIMIT_LOGGER)
-    install_access_log_redaction(ROUTES, RATE_LIMIT_LOGGER)
-    install_access_log_redaction(list(ROUTES), RATE_LIMIT_LOGGER)
+    install_access_log_redaction(ROUTES, RATE_LIMIT_LOGGER, mask_query=False)
+    install_access_log_redaction(list(ROUTES), [RATE_LIMIT_LOGGER], mask_query=False)
     assert len(logger.filters) == 1 and logging.getLogger(ACCESS_LOGGER).filters == []
-    install_access_log_redaction([SecretRoute("/other/{id}", path=("id",))], RATE_LIMIT_LOGGER)
+    other = [SecretRoute("/other/{id}", path=("id",))]
+    install_access_log_redaction(other, RATE_LIMIT_LOGGER, mask_query=False)
     assert len(logger.filters) == 2
     record = _record("event=rate_limited path=%s", (f"/hook/{KEY}?next=/other/{TOKEN}",))
     assert logger.filter(record)
@@ -293,6 +426,11 @@ def test_the_servers_own_formatter_reads_the_rewritten_record():
                                                       "port=443"),
     ("return_value=(b'HTTP/1.1', 302, b'Found', [(b'Location', b'/x')])",
      "return_value=(b'HTTP/1.1', 302, b'Found', [headers])"),
+    (f"return_value=(302, [(b'X-Session', b'{KEY}'), (b'Location', b'https://h.example/x')])",
+     "return_value=(302, [headers])"),                                  # a URL ends the list
+    ("https://h.example'x/secret", "https://h.example'x/[redacted]"),
+    ("https://a@b:pw@example.org/x", "https://example.org/[redacted]"),
+    ("'https://h.example'", "'https://h.example'"),
     ("no url here, 200 OK", "no url here, 200 OK"),
 ])
 def test_only_what_follows_the_authority_and_the_headers_are_cut(text, expected):
@@ -304,6 +442,12 @@ def test_a_number_stays_a_number_and_an_unchanged_arg_stays_itself():
     record = _record('%s %s "%s %d" %s', ("GET", httpx.URL(_URL), "HTTP/1.1", 200, keep))
     assert HttpClientRedaction().filter(record) is True
     assert record.args == ("GET", "https://files.example.org/[redacted]", "HTTP/1.1", 200, keep)
+
+
+def test_client_args_given_as_a_dict_are_rewritten_too():
+    record = _record("%(method)s %(url)s %(n)d", ({"method": "GET", "url": httpx.URL(_URL), "n": 1},))
+    assert HttpClientRedaction().filter(record) is True
+    assert record.args == {"method": "GET", "url": "https://files.example.org/[redacted]", "n": 1}
 
 
 def test_a_url_in_the_format_string_itself_is_cut():
@@ -408,6 +552,7 @@ def test_the_loggers_are_the_ones_the_libraries_write_on():
     """A filter holds only on the logger it is installed on, so a wrong name here is a leak and not a
     typo. The HTTP client's are read off the installed library too."""
     assert (ACCESS_LOGGER, RATE_LIMIT_LOGGER) == ("uvicorn.access", "cogno_sync.asgi")
+    assert SERVER_LOGGERS == (ACCESS_LOGGER, WEBSOCKET_LOGGER) == ("uvicorn.access", "uvicorn.error")
     assert HTTP_CLIENT_LOGGERS == (
         "httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy",
         "httpcore.socks")

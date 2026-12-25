@@ -51,10 +51,12 @@ fail, so it writes its own ERROR. All of it happens only when the host calls it.
 | `cogno_observability.prompt_capture` | `prompt_capture_sweep_failed`: the error's CLASS and the consecutive count | WARNING, ERROR from the third in a row |
 | `cogno_observability.prompt_capture` | `prompt_capture_tick_failed`: the host's `on_tick` raised; the error's CLASS | WARNING |
 
-`access_log` writes no line of its own. It rewrites lines other libraries wrote, and two of them may
-read a fixed text when they cannot be rewritten: `HTTP client line [redacted]` and `memory library
-line [redacted]`.
+`access_log` writes no line of its own. It rewrites lines other libraries wrote (the server's lose
+every query value the host did not name in `keep_query`, and the path segments its table names), and
+two of them may read a fixed text when they cannot be rewritten: `HTTP client line [redacted]` and
+`memory library line [redacted]`.
 
-**No line these modules write or rewrite carries text somebody else wrote.** Not a message, a prompt,
-a header or a masked query value; an identifier goes as a digest. `tests/test_access_log.py`,
+**No line these modules write carries text somebody else wrote.** Not a message, a prompt, a header or
+an exception's message; an identifier goes as a digest. A rewritten line keeps what the host asked to
+keep and a path segment no row names. `tests/test_access_log.py`,
 `tests/test_events.py` and `tests/test_prompt_capture.py` measure it on the records themselves.

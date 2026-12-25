@@ -225,10 +225,10 @@ def digest(value: str) -> str:            # short, stable, one-way; "" for an em
 
 configure_process_logging(level=os.environ.get("LOG_LEVEL", "INFO"),
                           fmt=os.environ.get("LOG_FORMAT", "text"), digest=digest)
-install_access_log_redaction([
+install_access_log_redaction([                              # the path segments that are secret
     SecretRoute("/hook/{key}", path=("key",), query=("hub.verify_token",)),
     SecretRoute("/api/tenants/{tenant_id}/people/{person_id}", path=("person_id",)),
-])
+], keep_query=("limit", "offset"))                          # the query values worth reading
 
 with bind_request(tenant="acme", identity=contact_id, channel="web", digest=digest):
     ...                                   # every line in here reads [acme:<digest>] [web]
@@ -238,14 +238,26 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
 
 | Line | Written by | What it keeps | What never reaches a record |
 | --- | --- | --- | --- |
-| access | the server (`uvicorn.access`) | everything but the masked values | the path segments and query values **your table names** |
+| access and WebSocket | the server (`uvicorn.access`, `uvicorn.error`) | method, status, the path, the query's parameter names, the values you named in `keep_query` | every other query value; the path segments **your table names** |
 | HTTP client | `httpx`, `httpcore` | method, scheme, host, status | the path, the query, the userinfo, the response headers |
 | memory library | `cogno_engram` | everything else | the scope (its digest instead), a node's label |
 | `event=turn` | `LoggingMetricsSink` | codes, counts, cost, times | the session in clear (its digest instead), the contact's id |
 
-- **The table is the whole protection of the access line.** A parameter in no row is written as it
-  came. Keep a test on your side that reads your own route decorators and fails on a path or query
-  parameter nobody classified.
+- **No query value is written unless you name its parameter.** `configure_logging` installs that
+  default on the server's two loggers, and `install_access_log_redaction`, called before or after it,
+  puts yours in its place. `keep_query` names the parameters whose values stay, on every route.
+  `mask_query=False` masks only what the rows name, for a host whose table classifies every parameter;
+  `configure_logging(access_log=False)` leaves the server's loggers alone.
+- **A path segment is masked only by a row of the table**: nothing in a path says which segment is an
+  id. Keep a test on your side that reads your own route decorators and fails on a path parameter
+  nobody classified.
+- **A WebSocket's line is not on the access logger.** uvicorn writes `"WebSocket <path?query>"
+  [accepted]` on `uvicorn.error`, and the default covers both. Two things on the server's loggers are
+  not covered, and neither is written at INFO: at DEBUG the `websockets` package writes the headers of
+  each handshake on `uvicorn.error`, and at uvicorn's own TRACE level `uvicorn.asgi` writes the request's
+  whole scope as an object. uvicorn sets the level of both when it starts, so the switch is its own: do not
+  run a process that serves real people with `log_level` at `debug` or `trace`. Another server, or a proxy in front of this one, writes its own log: pass its
+  logger's name as `loggers`, or configure it where it runs.
 - **Put the longer row first** (`/hook/ops/{key}` before `/hook/{key}`): the shorter one would mask
   the literal `ops` and leave the key after it.
 - **`digest` is not encryption.** A phone number has few possible values, and whoever can list them

@@ -32,7 +32,8 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Protocol, runtime_checkable
 
-from cogno_observability.access_log import (Digest, install_http_client_redaction,
+from cogno_observability.access_log import (Digest, ensure_access_log_redaction,
+                                            install_http_client_redaction,
                                             install_memory_library_redaction)
 
 __all__ = ["DEPLOYMENT_PACKAGE_LEVELS", "FanOutMetricsSink", "LoggingMetricsSink", "MetricsSink",
@@ -101,6 +102,7 @@ def configure_logging(
     force: bool = False,
     exclusive: bool = False,
     digest: Optional[Digest] = None,
+    access_log: bool = True,
 ) -> logging.Handler:
     """Set up host-side logging: one root handler with the request-context filter and a text or JSON
     formatter, plus optional per-package levels (``{"cogno_synapse": logging.WARNING}``).
@@ -108,11 +110,16 @@ def configure_logging(
     Idempotent: a second call without ``force`` reuses the existing handler. ``fmt`` is ``"text"``
     (human) or ``"json"`` (aggregation). Returns the handler so a host can tweak it.
 
-    It also installs the two redactions that hold at ANY level
-    (:mod:`cogno_observability.access_log`): the HTTP client's lines carry no path, no query and no
-    header, and the memory library's carry no contact and no name. ``digest`` is what the second one
-    writes in place of a scope; without it the scope is left out. The server's access line needs the
-    host's table of routes, so the host installs that one itself.
+    It also installs the redactions that hold at ANY level (:mod:`cogno_observability.access_log`):
+    the HTTP client's lines carry no path, no query and no header, and the memory library's carry no
+    contact and no name. ``digest`` is what the second one writes in place of a scope; without it the
+    scope is left out.
+
+    The server's lines, the access one and the WebSocket's, carry no query VALUE. Which values are
+    worth reading, and which path segments are secret, is the host's to say, before or after this
+    call, with :func:`~cogno_observability.access_log.install_access_log_redaction`; a segment is
+    masked by nothing else. ``access_log=False`` leaves the server's loggers alone, for a host that
+    configures each of them itself.
 
     ``exclusive`` drops every OTHER handler already on the root. Some packages call
     ``logging.basicConfig`` at IMPORT (the ``mcp`` SDK installs a ``RichHandler`` that way), and then
@@ -123,6 +130,8 @@ def configure_logging(
     """
     install_http_client_redaction()
     install_memory_library_redaction(digest)
+    if access_log:
+        ensure_access_log_redaction()
     root = logging.getLogger()
     existing = next((h for h in root.handlers if getattr(h, _MARK, False)), None)
     if existing is not None and not force:
@@ -180,6 +189,7 @@ def configure_process_logging(
     fmt: str = "text",
     digest: Optional[Digest] = None,
     package_levels: Mapping[str, int] = DEPLOYMENT_PACKAGE_LEVELS,
+    access_log: bool = True,
 ) -> logging.Handler:
     """:func:`configure_logging` for a process that owns its stderr: a chat server, or a standalone
     worker. ``level`` and ``fmt`` are the texts an operator wrote (:func:`parse_level`); reading them
@@ -188,7 +198,7 @@ def configure_process_logging(
     One function and not one per entry point, so every process of a deployment has the same line,
     the same level parsing and the same ceilings."""
     return configure_logging(level=parse_level(level), fmt=fmt, exclusive=True, digest=digest,
-                             package_levels=package_levels)
+                             package_levels=package_levels, access_log=access_log)
 
 
 class _BoundContext:

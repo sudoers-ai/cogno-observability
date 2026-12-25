@@ -21,7 +21,8 @@ from cogno_observability import (FanOutMetricsSink, LoggingMetricsSink, MetricsS
                                  configure_logging, turn_event_dict)
 from cogno_observability import events
 from cogno_observability.access_log import (HTTP_CLIENT_LOGGERS, MEMORY_LIBRARY_LOGGERS,
-                                            HttpClientRedaction, MemoryLibraryRedaction)
+                                            SERVER_LOGGERS, HttpClientRedaction,
+                                            MemoryLibraryRedaction, install_access_log_redaction)
 from cogno_observability.events import (DEPLOYMENT_PACKAGE_LEVELS, RequestContextFilter,
                                         channel_var, configure_process_logging, identity_var,
                                         parse_level, tenant_var)
@@ -40,7 +41,8 @@ def clean_logging(monkeypatch):
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", list(root.handlers))
     monkeypatch.setattr(root, "level", root.level)
-    for name in {*HTTP_CLIENT_LOGGERS, *MEMORY_LIBRARY_LOGGERS, *DEPLOYMENT_PACKAGE_LEVELS}:
+    for name in {*HTTP_CLIENT_LOGGERS, *MEMORY_LIBRARY_LOGGERS, *SERVER_LOGGERS,
+                 *DEPLOYMENT_PACKAGE_LEVELS}:
         monkeypatch.setattr(logging.getLogger(name), "filters", [])
         monkeypatch.setattr(logging.getLogger(name), "level", logging.getLogger(name).level)
     logging.Logger.manager._clear_cache()                  # type: ignore[attr-defined]
@@ -188,6 +190,30 @@ def test_it_installs_the_redactions_that_hold_at_any_level(with_digest):
                for n in HTTP_CLIENT_LOGGERS)
     assert all(isinstance(logging.getLogger(n).filters[0], MemoryLibraryRedaction)
                for n in MEMORY_LIBRARY_LOGGERS)
+
+
+def test_the_servers_lines_carry_no_query_value_unless_the_host_says_so():
+    """A host that only configures its log has the safe default; what it says itself wins, and turning
+    the whole thing off is an argument."""
+    def written(name: str) -> str:
+        stream = io.StringIO()
+        logger = logging.getLogger(name)
+        handler = logging.StreamHandler(stream)
+        logger.addHandler(handler)
+        try:
+            logger.warning("%s", f"/a?limit=30&id={PERSON}")
+        finally:
+            logger.removeHandler(handler)
+        return _one_line(stream)
+    configure_logging(force=True, access_log=False)
+    assert [written(n) for n in SERVER_LOGGERS] == [f"/a?limit=30&id={PERSON}"] * 2
+    configure_process_logging(access_log=False)
+    assert [logging.getLogger(n).filters for n in SERVER_LOGGERS] == [[], []]
+    configure_process_logging()
+    assert [written(n) for n in SERVER_LOGGERS] == ["/a?limit=[redacted]&id=[redacted]"] * 2
+    install_access_log_redaction(keep_query=("limit",))
+    configure_logging()
+    assert [written(n) for n in SERVER_LOGGERS] == ["/a?limit=30&id=[redacted]"] * 2
 
 
 @pytest.mark.parametrize("raw,level", [

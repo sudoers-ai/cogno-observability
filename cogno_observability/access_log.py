@@ -3,8 +3,9 @@
 Three kinds of line leave a process without the host having written them, and each one may carry a
 value that must not reach a log, the one store a deletion request does not reach:
 
-* **the server's access line**: one per request, with the PATH and the QUERY STRING
-  (:class:`AccessLogRedaction`, over the host's own table of :class:`SecretRoute`);
+* **the server's access line**: one per request and one per WebSocket, with the PATH and the QUERY
+  STRING (:class:`AccessLogRedaction`: every query value is masked unless the host names it as one to
+  keep, and the path segments the host's own table of :class:`SecretRoute` names);
 * **the HTTP client's line**: one per outbound request, with the whole URL, and at DEBUG the
   response headers (:class:`HttpClientRedaction`);
 * **the memory library's line**: a ``scope=`` (which holds the contact's id) or a ``label=`` (which
@@ -15,7 +16,8 @@ deployment adds later. A filter never drops a record and never raises. The two t
 they did not shape (the client's and the memory library's) **fail closed**: a line they cannot
 rewrite keeps a fixed message and no args.
 
-**What is a parameter.** The table of routes is the host's, because the routes are. The digest that
+**What is a parameter.** The table of routes and the names of the query parameters worth reading are
+the host's, because the routes are; with neither, no query value is written. The digest that
 turns a scope into something that can be logged is the host's too, so the redacted line joins the
 host's own lines about the same contact. Without a digest, the value is left out altogether.
 """
@@ -25,29 +27,50 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional, Tuple
+from typing import Any, Callable, Iterable, Mapping, Optional, Tuple, Union
 from urllib.parse import unquote_plus
 
 __all__ = ["ACCESS_LOGGER", "Digest", "HTTP_CLIENT_LINE_UNREADABLE", "HTTP_CLIENT_LOGGERS",
-           "MEMORY_LIBRARY_LINE_UNREADABLE", "MEMORY_LIBRARY_LOGGERS", "RATE_LIMIT_LOGGER",
-           "AccessLogRedaction", "HttpClientRedaction", "MemoryLibraryRedaction", "SecretRoute",
-           "install_access_log_redaction", "install_http_client_redaction",
-           "install_memory_library_redaction", "redact_http_client", "redact_memory_library"]
+           "MEMORY_LIBRARY_LINE_UNREADABLE", "MEMORY_LIBRARY_LOGGERS", "QUERY_VALUE_MASKED",
+           "RATE_LIMIT_LOGGER", "SERVER_LOGGERS", "WEBSOCKET_LOGGER", "AccessLogRedaction",
+           "HttpClientRedaction", "MemoryLibraryRedaction", "SecretRoute",
+           "ensure_access_log_redaction", "install_access_log_redaction",
+           "install_http_client_redaction", "install_memory_library_redaction",
+           "redact_http_client", "redact_memory_library"]
 
 #: What a host passes to turn an identifier into something a line may carry: a short, stable,
 #: one-way digest. The same identifier gives the same digest, so two lines about one contact still
 #: join. It must be total (never raise) and answer ``""`` for an empty value.
 Digest = Callable[[str], str]
 
+
+def _each_arg(args: Any, clean: "Callable[[object], object]") -> Any:
+    """``record.args`` with ``clean`` applied to every value, in the shape it came in: a tuple, or the
+    mapping of a ``%(name)s`` format (``logging`` stores a single mapping as the args themselves)."""
+    if isinstance(args, Mapping):
+        return {name: clean(value) for name, value in args.items()}
+    return tuple(clean(value) for value in args) if isinstance(args, tuple) else args
+
+
 # ── the SERVER's access line ─────────────────────────────────────────────────────────────────
 
 #: uvicorn's access logger: one line per request, carrying the path and the query string.
 ACCESS_LOGGER = "uvicorn.access"
 
+#: Where uvicorn writes the line of a WebSocket (``"WebSocket <path?query>" [accepted]``, ``403``): its
+#: general logger, and not the access one.
+WEBSOCKET_LOGGER = "uvicorn.error"
+
+#: The two loggers of the server that carry a request target.
+SERVER_LOGGERS: Tuple[str, ...] = (ACCESS_LOGGER, WEBSOCKET_LOGGER)
+
 #: The logger of ``cogno_sync``'s rate limiter: ``event=rate_limited key=… path=<path>`` on every
 #: 429, outside the access logger. A host whose limited prefix holds a secret route installs the
 #: redaction here too.
 RATE_LIMIT_LOGGER = "cogno_sync.asgi"
+
+#: What a query value reads when no row names its parameter and the host did not ask to keep it.
+QUERY_VALUE_MASKED = "[redacted]"
 
 
 @dataclass(frozen=True)
@@ -65,9 +88,11 @@ class SecretRoute:
     query: Tuple[str, ...] = ()
 
 
-#: One path segment as a server writes it (``urllib.parse.quote``: never a raw space, ``?``, ``#``,
-#: ``"`` or an encoded ``/``).
-_SEGMENT = r"[^\s?#\"/]+"
+#: One path segment. A server writes it quoted (``urllib.parse.quote``: never a raw space, ``?``, ``#``
+#: or an encoded ``/``); a line with the decoded path may hold a quotation mark, so none ends it.
+_SEGMENT = r"[^\s?#/]+"
+#: A query string, from the ``?`` to the whitespace that ends the request target.
+_QUERY = re.compile(r"\?(?P<query>\S+)")
 _PARAM = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 _Replacer = Callable[["re.Match[str]"], str]
@@ -128,17 +153,23 @@ def _compile(route: SecretRoute) -> "tuple[list[_Rule], list[_Rule]]":
 
 
 class AccessLogRedaction(logging.Filter):
-    """A host's table of secret routes, as a function (:meth:`redact`) and as the logger filter that
-    applies it.
+    """What a server's access line may say, as a function (:meth:`redact`) and as the logger filter
+    that applies it.
 
-    The line reads ``[<name>]`` in place of each masked value (``/hook/[key]``, ``?code=[code]``) and
-    every other byte is the server's. **A parameter that is in no row is written as it came**: the
-    table is the whole protection, so a host keeps a test that reads its own routes and fails on one
-    nobody classified.
+    **Every query value is masked** (``?limit=[redacted]``; a pair with no ``=`` whole) but those whose
+    parameter is named in ``keep_query``, matched decoded and case-folded, on any route. The names stay,
+    so the line still says what was asked. ``mask_query=False`` turns that off, for a host whose table
+    classifies every parameter it has: the query is then written as it came but for the rows' own.
 
-    ``ValueError`` on an empty table, and on a row that masks nothing it has (a name that is not in
-    its template, or neither a path nor a query parameter): a filter that looks installed and masks
-    nothing is worse than none.
+    **A path segment is masked only by a row** of ``routes``, on both settings: nothing in a path says
+    which segment is an id. The line reads ``[<name>]`` for what a row names (``/hook/[key]``,
+    ``?code=[code]``, whatever ``keep_query`` says), and every other byte is the server's. A host keeps a
+    test that reads its own routes and fails on a path parameter nobody classified.
+
+    ``ValueError`` on a row that masks nothing it has (a name that is not in its template, or neither
+    a path nor a query parameter), and when there is no row and ``mask_query`` is off: a filter that
+    looks installed and masks nothing is worse than none. Also when ``keep_query`` comes with
+    ``mask_query`` off, where it would mean nothing.
 
     The rows are applied in order, every row's segments first and every row's query after: a segment
     rule never consumes the query, so a masked value cannot hide another row's match from it. A row
@@ -146,11 +177,18 @@ class AccessLogRedaction(logging.Filter):
     ``/hook/{key}``.
     """
 
-    def __init__(self, routes: Iterable[SecretRoute]) -> None:
+    def __init__(self, routes: Iterable[SecretRoute] = (), *, keep_query: Iterable[str] = (),
+                 mask_query: bool = True) -> None:
         super().__init__()
         self.routes: "tuple[SecretRoute, ...]" = tuple(routes)
-        if not self.routes:
-            raise ValueError("access_log: the table of secret routes is empty")
+        self.keep_query = frozenset(name.casefold() for name in keep_query)
+        self.mask_query = mask_query
+        if not mask_query and not self.routes:
+            raise ValueError("access_log: no route and mask_query off, so nothing would be masked")
+        if not mask_query and self.keep_query:
+            raise ValueError("access_log: keep_query says nothing when mask_query is off")
+        #: What a row already wrote: the only values the rule over the whole query leaves alone.
+        self._labels = frozenset(f"[{name}]" for r in self.routes for name in r.query)
         compiled = [_compile(r) for r in self.routes]
         self._rules: "list[_Rule]" = [rule for segs, _ in compiled for rule in segs] + \
                                      [rule for _, query in compiled for rule in query]
@@ -161,17 +199,29 @@ class AccessLogRedaction(logging.Filter):
         (which still reaches the log as a 404), is masked too. Masking too much is the safe side."""
         for pattern, replace in self._rules:
             text = pattern.sub(replace, text)
-        return text
+        return _QUERY.sub(self._mask_unkept, text) if self.mask_query else text
+
+    def _mask_unkept(self, m: "re.Match[str]") -> str:
+        """The query with the value of every pair masked but the kept ones and a row's own label."""
+        pairs = []
+        for pair in m.group("query").split("&"):
+            name, eq, value = pair.partition("=")
+            if (not pair or value in self._labels
+                    or unquote_plus(name).casefold() in self.keep_query):
+                pairs.append(pair)
+            else:
+                pairs.append(f"{name}={QUERY_VALUE_MASKED}" if eq else QUERY_VALUE_MASKED)
+        return "?" + "&".join(pairs)
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Rewrites the record. uvicorn passes the path in ``args`` and its formatter unpacks five of
-        them, so the tuple keeps its shape. ``msg`` is rewritten only when there are no ``args``:
-        rewriting a format string could take a placeholder out of it, and the record would then fail
-        to format."""
+        them, so the args keep their shape (:func:`_each_arg`). ``msg`` is rewritten only when there
+        are no ``args``: rewriting a format string could take a placeholder out of it, and the record
+        would then fail to format."""
         try:
-            if isinstance(record.args, tuple) and record.args:
-                record.args = tuple(self.redact(a) if isinstance(a, str) else a
-                                    for a in record.args)
+            if record.args:
+                record.args = _each_arg(
+                    record.args, lambda a: self.redact(a) if isinstance(a, str) else a)
             elif isinstance(record.msg, str):
                 record.msg = self.redact(record.msg)
         except Exception:  # noqa: BLE001 — a redactor must never cost the process its log
@@ -179,18 +229,41 @@ class AccessLogRedaction(logging.Filter):
         return True
 
 
-def install_access_log_redaction(routes: Iterable[SecretRoute],
-                                 logger_name: str = ACCESS_LOGGER) -> None:
-    """Install the redaction of ``routes`` on ``logger_name``, once per table (a second table on the
-    same logger is added beside the first, and both mask).
+class _SafeDefault(AccessLogRedaction):
+    """The redaction nobody configured: no row, no kept name. A host's own takes its place."""
+
+
+def install_access_log_redaction(routes: Iterable[SecretRoute] = (),
+                                 loggers: "Union[str, Iterable[str]]" = SERVER_LOGGERS, *,
+                                 keep_query: Iterable[str] = (), mask_query: bool = True) -> None:
+    """Install an :class:`AccessLogRedaction` on every logger named (one name, or several), once per
+    configuration. The default is the server's two: the access line's and the WebSocket's.
+
+    It takes the place of the default :func:`ensure_access_log_redaction` left there. Beside another
+    one a host installed it is added, and both mask: a value stays in the line only when every
+    filter keeps it.
 
     A LOGGER filter: ``uvicorn.run``'s ``dictConfig`` replaces a logger's handlers and keeps its
     filters, so installing it when the app is built covers the server that runs it."""
-    new = AccessLogRedaction(routes)
-    target = logging.getLogger(logger_name)
-    if not any(isinstance(f, AccessLogRedaction) and f.routes == new.routes
-               for f in target.filters):
-        target.addFilter(new)
+    new = AccessLogRedaction(routes, keep_query=keep_query, mask_query=mask_query)
+    for name in ((loggers,) if isinstance(loggers, str) else loggers):
+        target = logging.getLogger(name)
+        for default in [f for f in target.filters if isinstance(f, _SafeDefault)]:
+            target.removeFilter(default)
+        if not any(isinstance(f, AccessLogRedaction)
+                   and (f.routes, f.keep_query, f.mask_query)
+                   == (new.routes, new.keep_query, new.mask_query) for f in target.filters):
+            target.addFilter(new)
+
+
+def ensure_access_log_redaction(loggers: Iterable[str] = SERVER_LOGGERS) -> None:
+    """Mask every query value on each of ``loggers`` that has no :class:`AccessLogRedaction` yet.
+    :func:`cogno_observability.events.configure_logging` calls it, so the order of the two calls does
+    not matter: a host's own redaction is left as it is, and one installed later replaces this."""
+    for name in loggers:
+        target = logging.getLogger(name)
+        if not any(isinstance(f, AccessLogRedaction) for f in target.filters):
+            target.addFilter(_SafeDefault())
 
 
 # ── the HTTP CLIENT's line ───────────────────────────────────────────────────────────────────
@@ -213,9 +286,10 @@ HTTP_CLIENT_LOGGERS: Tuple[str, ...] = (
 HTTP_CLIENT_LINE_UNREADABLE = "HTTP client line [redacted]"
 
 #: ``scheme://[userinfo@]authority`` followed by a path, a query or a fragment: the authority is
-#: kept (without the userinfo, which is a credential), everything after it is not.
-_URL_TAIL = re.compile(r"(?i)\b((?:https?|wss?)://)(?:[^\s/?#@'\"]*@)?([^\s/?#'\"]+)"
-                       r"([/?#][^\s'\"]*)?")
+#: kept (without the userinfo, which is a credential), everything after it is not. **Only whitespace
+#: ends a URL here**: an apostrophe is a legal character in every part of one, so a quotation mark is
+#: no boundary, and one that closes the URL goes with the tail.
+_URL_TAIL = re.compile(r"(?i)\b((?:https?|wss?)://)(?:[^\s/?#]*@)?([^\s/?#]+)([/?#]\S*)?")
 #: httpcore's rendering of a header list: ``[(b'name', b'value'), …]``.
 _HEADER_LIST = re.compile(r"\[\(b['\"].*\)\]")
 
@@ -226,9 +300,9 @@ def _strip_url(m: "re.Match[str]") -> str:
 
 def redact_http_client(text: str) -> str:
     """The text with every URL cut to its scheme and host, and every httpcore header list
-    replaced by ``[headers]``. Pure; text without either comes back unchanged."""
-    text = _URL_TAIL.sub(_strip_url, text)
-    return _HEADER_LIST.sub("[headers]", text)
+    replaced by ``[headers]``. Pure; text without either comes back unchanged. The header list goes
+    first: a URL inside it would otherwise take the end of the list with it."""
+    return _URL_TAIL.sub(_strip_url, _HEADER_LIST.sub("[headers]", text))
 
 
 class HttpClientRedaction(logging.Filter):
@@ -246,20 +320,20 @@ class HttpClientRedaction(logging.Filter):
         try:
             if isinstance(record.msg, str):
                 record.msg = redact_http_client(record.msg)
-            if isinstance(record.args, tuple) and record.args:
-                out: "list[object]" = []
-                for a in record.args:
-                    if isinstance(a, (int, float)):
-                        out.append(a)
-                        continue
-                    rendered = str(a)
-                    cleaned = redact_http_client(rendered)
-                    out.append(cleaned if cleaned != rendered else a)
-                record.args = tuple(out)
+            if record.args:
+                record.args = _each_arg(record.args, self._clean)
         except Exception:  # noqa: BLE001 — a redactor must never cost the process its log
             record.msg, record.args = HTTP_CLIENT_LINE_UNREADABLE, ()
             return True
         return True
+
+    @staticmethod
+    def _clean(value: object) -> object:
+        if isinstance(value, (int, float)):
+            return value
+        rendered = str(value)
+        cleaned = redact_http_client(rendered)
+        return cleaned if cleaned != rendered else value
 
 
 def install_http_client_redaction(loggers: Iterable[str] = HTTP_CLIENT_LOGGERS) -> None:

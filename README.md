@@ -103,7 +103,7 @@ its database, how it hashes an id) is a parameter.
 | `turn_graph` | a recorded turn checked against itself: the calls its decisions oblige against the calls its cost shows ([`docs/TURN_GRAPH.md`](docs/TURN_GRAPH.md)) |
 | `audit` | the audit trail: the event, the store port (`AuditStore`), an in-memory store, and `detail_without` for a reader that must not repeat some fields. The verbs a product audits stay with it |
 | `events` | the `TurnEvent` the sinks read, the `MetricsSink` seam with the sinks that need no backend (null, one log line, fan-out), and `configure_logging`: one stamped, timed line format for every process |
-| `access_log` | the lines OTHER libraries write (the server's access line, the HTTP client's, the memory library's) with every credential, contact id and header out of them. The table of secret routes is the host's |
+| `access_log` | the lines OTHER libraries write (the server's access and WebSocket lines, the HTTP client's, the memory library's): no query value the host did not ask to keep, no outbound path or header, no contact id of the memory library. The table of secret path segments is the host's |
 | `prompt_capture` | one redacted section of the voice's prompt around a FLAGGED turn, with its neighbour, its expiry and the loop that enforces it. Never in a log. Read [`docs/PROMPT_CAPTURE.md`](docs/PROMPT_CAPTURE.md) before turning it on |
 
 Wiring `events` and `access_log` is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#the-log-events-and-access_log).
