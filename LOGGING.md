@@ -82,9 +82,10 @@ token, a chat or an address.
 |---|---|---|
 | `cogno_observability.alerts.conditions` (or the logger the host passes) | `ops_alert`: the kind, the evidence and the remedy | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_undeclared`: no table declares the kind; it was raised all the same | WARNING |
-| `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink, the emission point or the caller's alerter raised | WARNING |
-| `cogno_observability.alerts.conditions` | `ops_alert_delivery_disabled`: a pager is wired and its switch is off | WARNING |
-| `cogno_observability.alerts.conditions` | `ops_alert_delivery_failed` / `ops_alert_operator_delivery_failed`: a delivery raised | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink raised or did not answer in its time, the emission point raised, or the caller's alerter did | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_delivery_disabled` / `ops_alert_switch_unreadable`: a pager is wired and its switch is off, or raised and was read as off | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_delivery_failed` / `ops_alert_operator_delivery_failed`: a delivery raised, or did not answer in its time (`TimeoutError`) | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_hook_failed`: the host's `on_undelivered` raised | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_outward_armed`: at the start, a pager can reach a person | INFO |
 | `cogno_observability.alerts.conditions` | `ops_alert_outward_wired_but_disabled` / `ops_alert_outward_enabled_but_unconfigured` / `ops_alert_transport_build_failed`: at the start, it cannot | WARNING |
 | `cogno_observability.alerts.telegram` | `ops_alert_delivery_refused` / `ops_notice_refused`: the carrier's HTTP status | WARNING |

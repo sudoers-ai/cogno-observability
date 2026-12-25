@@ -2,7 +2,8 @@
 
 `cogno_observability.alerts` carries what a process knows about its own trouble to a person: a provider
 that refuses for money, a public address that stopped answering, a background loop that died. It writes
-the alert down first and tries to deliver it second. It never raises into the code that called it.
+the alert down first and tries to deliver it second. It never raises into the code that called it, and it
+holds that code for a bounded time.
 
 Every text, name, id, address and switch is passed in. The package reads no environment variable, opens no
 database and holds no default recipient.
@@ -75,6 +76,25 @@ Condition("queue_stuck", what=…, who_acts=…, detected_at=("worker:watch",),
 **`verbatim_detail=True` is dangerous.** It keeps the caller's text, whatever it holds, in the log and in the
 audit trail; only a bot token and the line breaks are taken out. It is off, nothing but `True` itself turns
 it on, and it is right only where every caller already passes a closed word.
+
+## What a broken destination costs
+
+`Alerts.raise_alert` is called from work that is already in trouble, so what hangs or breaks behind it is
+never that work's problem.
+
+* **Every destination has its own time and its own ending.** The sinks are written together, then the pager
+  and the operator are told together. One that hangs is told to stop when its time is over and is named in a
+  line with `TimeoutError`; one that raises is named with its class. The others have already been served.
+* **`within_s` is the most the caller waits**, whatever hangs: half for the sinks, half for the two
+  deliveries. It is 10 seconds unless the host says otherwise. A page the carrier would have taken later than
+  that counts as not taken.
+* `TenantOperatorDelivery` tells several operators at the same time, each within its own `within_s`: a channel
+  that hangs is that operator's `failed`, with its line and its row.
+* A switch (`armed`) that raises is read as off, and a hook that raises is a line. Neither keeps the operator
+  from being told.
+
+A destination that blocks the event loop itself (a synchronous call that waits) is outside this: nothing that
+runs on the loop can end it.
 
 ## The locks
 

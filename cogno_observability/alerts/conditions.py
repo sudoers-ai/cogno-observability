@@ -4,7 +4,8 @@ A process knows things a log line carries badly: a provider refused for money, a
 one door every send goes through, a public address stopped answering. A line is truncated on the next
 restart and read by whoever happens to look. :meth:`Alerts.raise_alert` writes the condition down in
 every sink and offers it to whoever may carry it to a person. It decides nothing about the work in
-progress, sits in no one's path, and never raises: every caller is already inside a failure handler.
+progress, holds it for a bounded time only, and never raises: every caller is already inside a failure
+handler.
 
 **The conditions are the deployment's.** A table of :class:`Condition` is passed in: what happened,
 who has to act, and in which languages. An alert whose remedy nobody wrote down is a notification.
@@ -26,6 +27,7 @@ and stays there. It is for a deployment whose every caller passes a closed word 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -34,6 +36,7 @@ from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequ
                     runtime_checkable)
 
 from cogno_observability.access_log import Digest
+from cogno_observability.alerts.bounded import attempt
 from cogno_observability.alerts.redaction import declared_name, declared_words, evidence, one_line
 from cogno_observability.audit import AuditEvent
 from cogno_observability.exc_log import error_class
@@ -204,7 +207,8 @@ class AlertTexts:
 # ── who writes it down, who carries it ──────────────────────────────────────────────────────
 @runtime_checkable
 class AlertSink(Protocol):
-    """Where a raised alert is written down. Best-effort: one that raises is named and skipped."""
+    """Where a raised alert is written down. Best-effort: one that raises, or does not answer in its
+    time, is named and skipped."""
 
     async def record(self, alert: Alert) -> None: ...
 
@@ -261,7 +265,11 @@ class Alerts:
     * ``operator_delivery`` reaches the person a tenant named for its own alerts. It has no lock here:
       a tenant that named somebody has decided;
     * ``on_undelivered(alert)`` is told when the pager did not take an alert, for the host that counts
-      how often its own pager failed.
+      how often its own pager failed;
+    * ``within_s`` is the most a caller waits, whatever hangs: half of it for the sinks, which are written
+      together, then half for the two deliveries, which leave together. Each destination has its own
+      time and its own ending, so one that hangs or breaks neither delays nor silences another. It is
+      told to stop, and named.
 
     ``now`` is monotonic: a clock that steps neither repeats an alert nor silences one for ever.
     ``verbatim_detail=True`` is DANGEROUS: free text then reaches every sink (see the module)."""
@@ -271,12 +279,14 @@ class Alerts:
                  armed: "Optional[Callable[[], bool]]" = None,
                  operator_delivery: "Optional[AlertDelivery]" = None,
                  on_undelivered: "Optional[Callable[[Alert], None]]" = None,
-                 now: "Optional[Callable[[], float]]" = None, verbatim_detail: bool = False) -> None:
+                 now: "Optional[Callable[[], float]]" = None, verbatim_detail: bool = False,
+                 within_s: float = 10.0) -> None:
         if not deployment_id:
             raise ValueError("deployment_id: the id an alert about the deployment is filed under")
         self._conditions = conditions
         self.deployment_id = deployment_id
         self._cooldown = positive_seconds("cooldown_s", cooldown_s)
+        self._each_s = positive_seconds("within_s", within_s) / 2
         self._sinks = tuple(sinks)
         self._delivery, self._armed, self._operator = delivery, armed, operator_delivery
         self._on_undelivered = on_undelivered
@@ -312,54 +322,64 @@ class Alerts:
                 return False
             self._last = {k: at for k, at in self._last.items() if not self._due(k)}
             self._last[key] = self._now()
-            for sink in self._sinks:
-                try:
-                    await sink.record(alert)
-                except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
-                    log.warning("event=ops_alert_sink_failed kind=%s error=%s", alert.kind,
-                                error_class(exc))
-            await self._page(alert)
-            await self._tell_operator(alert)
+            await asyncio.gather(*(self._record(sink, alert) for sink in self._sinks))
+            await asyncio.gather(self._page(alert), self._tell_operator(alert))
             return True
         except Exception as exc:  # noqa: BLE001 — see the docstring
             log.warning("event=ops_alert_failed kind=%s error=%s",
                         declared_name(kind, self._conditions), error_class(exc))
             return False
 
+    async def _record(self, sink: AlertSink, alert: Alert) -> None:
+        _, error = await attempt(lambda: sink.record(alert), self._each_s)
+        if error is not None:                      # an alert is never a second outage
+            log.warning("event=ops_alert_sink_failed kind=%s error=%s", alert.kind, error_class(error))
+
     async def _tell_operator(self, alert: Alert) -> None:
         """After the sinks, because the record comes before anything leaves, and inside the latch."""
-        if self._operator is None:
+        operator = self._operator
+        if operator is None:
             return
-        try:
-            await self._operator.deliver(alert)
-        except Exception as exc:  # noqa: BLE001 — one outage must never become two
+        _, error = await attempt(lambda: operator.deliver(alert), self._each_s)
+        if error is not None:                      # one outage must never become two
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s", alert.kind,
-                        error_class(exc))
+                        error_class(error))
 
-    async def _page(self, alert: Alert) -> None:
-        if self._delivery is None:
-            return
-        if self._armed is None or self._armed() is not True:
+    def _may_page(self, alert: Alert) -> bool:
+        """Did the switch say ``True`` itself? One that raises did not."""
+        try:
+            on = self._armed is not None and self._armed() is True
+        except Exception as exc:  # noqa: BLE001 — a switch that cannot be read is off, and is said
+            log.warning("event=ops_alert_switch_unreadable kind=%s error=%s — read as off; the alert "
+                        "stayed inside the machine", alert.kind, error_class(exc))
+            return False
+        if not on:
             log.warning("event=ops_alert_delivery_disabled kind=%s — a transport is wired and its "
                         "switch is off; the alert stayed inside the machine", alert.kind)
+        return on
+
+    async def _page(self, alert: Alert) -> None:
+        pager = self._delivery
+        if pager is None or not self._may_page(alert):
             return
-        try:
-            accepted = await self._delivery.deliver(alert) is True
-        except Exception as exc:  # noqa: BLE001 — a foreign transport; the one here never raises
+        answer, error = await attempt(lambda: pager.deliver(alert), self._each_s)
+        if error is not None:                      # a foreign transport, or one that hangs
             log.warning("event=ops_alert_delivery_failed kind=%s error=%s", alert.kind,
-                        error_class(exc))
-            accepted = False
-        if not accepted and self._on_undelivered is not None:
-            self._on_undelivered(alert)
+                        error_class(error))
+        if answer is not True and self._on_undelivered is not None:
+            try:
+                self._on_undelivered(alert)
+            except Exception as exc:  # noqa: BLE001 — the host's counter is not the alert's business
+                log.warning("event=ops_alert_hook_failed kind=%s error=%s", alert.kind, error_class(exc))
 
 
 async def raise_if_wired(alerts: Any, kind: str, *, tenant_id: str, detail: str = "") -> bool:
     """``alerts.raise_alert(...)``, tolerating ``None`` and an object without the method: the callers
     are failure handlers, where the one thing that must not happen is a second exception."""
-    call = getattr(alerts, "raise_alert", None)
-    if call is None:
-        return False
     try:
+        call = getattr(alerts, "raise_alert", None)
+        if call is None:
+            return False
         return await call(kind, detail=detail, tenant_id=tenant_id) is True
     except Exception as exc:  # noqa: BLE001 — an alert never breaks what it reports on
         log.warning("event=ops_alert_seam_failed kind=%s error=%s", kind_name(kind), error_class(exc))

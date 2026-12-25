@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import selectors
 from types import SimpleNamespace as Row
 
 from cogno_observability.alerts import AlertFrame, AlertTexts, Condition, TenantDirectory
@@ -106,3 +108,50 @@ class Clock:
 
     def __call__(self):
         return self.at
+
+
+class _Passing(selectors.DefaultSelector):
+    """Where a loop would sleep, the time it asked for has passed."""
+
+    passed = 0.0
+
+    def select(self, timeout=None):
+        assert timeout is not None, "the loop waits for something that will never come"
+        self.passed += max(0.0, timeout)
+        return super().select(0)
+
+
+def timed(coroutine):
+    """``(answer, seconds it took)`` on a loop whose clock is a number: no test sleeps."""
+    selector = _Passing()
+    loop = asyncio.SelectorEventLoop(selector)
+    loop.time = lambda: selector.passed
+    try:
+        answer = loop.run_until_complete(coroutine)
+        took = selector.passed
+        loop.run_until_complete(asyncio.sleep(0))                        # what was told to stop, stops
+        return answer, took
+    finally:
+        loop.close()
+
+
+class Hangs:
+    """A destination that never answers, and says how it was ended."""
+
+    def __init__(self, on_stop=None):
+        self.on_stop, self.given, self.stopped = on_stop, [], 0
+
+    async def __call__(self, *given):
+        self.given.append(given)
+        while True:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                self.stopped += 1
+                if self.on_stop is None:
+                    raise
+                if self.on_stop != "goes on":
+                    raise self.on_stop from None
+
+    deliver = __call__
+    record = __call__

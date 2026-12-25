@@ -16,13 +16,16 @@ tenant belongs to one house.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Collection, List, Optional, Tuple
 
 from cogno_observability.access_log import Digest
-from cogno_observability.alerts.conditions import Alert, AlertDelivery, AlertTexts, shown
+from cogno_observability.alerts.bounded import attempt
+from cogno_observability.alerts.conditions import (Alert, AlertDelivery, AlertTexts, positive_seconds,
+                                                   shown)
 from cogno_observability.alerts.ledger import instant, slot_of, utc
 from cogno_observability.alerts.redaction import clean_value
 from cogno_observability.audit import AuditEvent
@@ -94,29 +97,39 @@ class TenantOperatorDelivery:
 
     ``send`` answers ``True`` itself when the channel took the message; any other answer is
     ``undelivered``. One log line per operator, with the ids as the ``digest`` the host passes, and one
-    row in ``audit`` (the kind and the outcome, never the evidence and never the text)."""
+    row in ``audit`` (the kind and the outcome, never the evidence and never the text).
+
+    Several operators are told at the same time, each within ``within_s``: a channel that hangs is that
+    operator's ``failed`` and nobody else's wait. A reading of the store and a row have as long each."""
 
     def __init__(self, texts: AlertTexts, directory: TenantDirectory, *,
                  send: "Callable[[str, str, str], Awaitable[Any]]",
                  platform_tenant: "Optional[Callable[[], str]]" = None,
                  broadcast_deployment_alerts: bool = False, audit: Any = None, actor: str = "",
-                 audit_action: str = "alert.delivered", digest: "Optional[Digest]" = None) -> None:
+                 audit_action: str = "alert.delivered", digest: "Optional[Digest]" = None,
+                 within_s: float = 3.0) -> None:
         self._texts, self._directory, self._send = texts, directory, send
         self._platform_tenant = platform_tenant
         self._broadcast = broadcast_deployment_alerts is True
         self._audit, self._actor, self._action = audit, actor, audit_action
-        self._digest = digest
+        self._digest, self._within_s = digest, positive_seconds("within_s", within_s)
 
     async def deliver(self, alert: Alert) -> bool:
         """Did the door take it for AT LEAST one operator? Never raises."""
         try:
-            outcomes = [await self._one(alert, tenant, operator)
-                        for tenant, operator in await self._recipients(alert)]
+            outcomes = await asyncio.gather(*(self._one(alert, tenant, operator)
+                                              for tenant, operator in await self._recipients(alert)))
             return DELIVERED in outcomes
         except Exception as exc:  # noqa: BLE001 — an alert is never a second outage
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s",
                         self._texts.kind_of(alert), error_class(exc))
             return False
+
+    async def _bounded(self, call: "Callable[[], Awaitable[Any]]") -> Any:
+        answer, error = await attempt(call, self._within_s)
+        if error is not None:
+            raise error if isinstance(error, Exception) else RuntimeError(error_class(error))
+        return answer
 
     async def _recipients(self, alert: Alert) -> "List[Tuple[str, str]]":
         """A store that cannot be read yields nobody, and is said: guessing a recipient is the one thing
@@ -125,9 +138,9 @@ class TenantOperatorDelivery:
         try:
             if self._texts.of_the_deployment(alert):
                 if self._broadcast:
-                    return await self._directory.operators()
+                    return await self._bounded(self._directory.operators)
                 tenant = str((self._platform_tenant() if self._platform_tenant else "") or "").strip()
-            operator = await self._directory.operator(tenant)
+            operator = await self._bounded(lambda: self._directory.operator(tenant))
             return [(tenant, operator)] if operator else []
         except Exception as exc:  # noqa: BLE001 — see the docstring
             log.warning("event=ops_alert_operator_unresolved kind=%s tenant=%s error=%s",
@@ -136,25 +149,28 @@ class TenantOperatorDelivery:
             return []
 
     async def _one(self, alert: Alert, tenant: str, operator: str) -> str:
-        language, name = await self._directory.reader(tenant, alert)
+        found, _ = await attempt(lambda: self._directory.reader(tenant, alert), self._within_s)
+        language, name = found or ("", "")         # a page never fails for want of a language
         kind, error = self._texts.kind_of(alert), "-"
-        try:
-            text = self._texts.render(alert, language, tenant_name=name)
-            outcome = DELIVERED if await self._send(tenant, operator, text) is True else UNDELIVERED
-        except Exception as exc:  # noqa: BLE001 — the door raised
-            outcome, error = FAILED, error_class(exc)
+
+        async def say() -> Any:
+            return await self._send(tenant, operator,
+                                    self._texts.render(alert, language, tenant_name=name))
+        answer, failure = await attempt(say, self._within_s)
+        outcome = DELIVERED if answer is True else UNDELIVERED
+        if failure is not None:                    # the door raised, or did not answer
+            outcome, error = FAILED, error_class(failure)
         log.log(logging.INFO if outcome == DELIVERED else logging.WARNING,
                 "event=ops_alert_delivered kind=%s tenant=%s operator=%s outcome=%s error=%s",
                 kind, shown(self._digest, tenant), shown(self._digest, operator), outcome, error)
         if self._audit is not None:
-            try:
-                await self._audit.record(AuditEvent(
-                    tenant_id=tenant, action=self._action, actor=self._actor, target=operator,
-                    detail=json.dumps({"kind": kind, "outcome": outcome}),
-                    created_at=alert.created_at))
-            except Exception as exc:  # noqa: BLE001 — the row is best-effort, like every sink
+            _, failure = await attempt(lambda: self._audit.record(AuditEvent(
+                tenant_id=tenant, action=self._action, actor=self._actor, target=operator,
+                detail=json.dumps({"kind": kind, "outcome": outcome}),
+                created_at=alert.created_at)), self._within_s)
+            if failure is not None:                # the row is best-effort, like every sink
                 log.warning("event=ops_alert_delivered_audit_failed kind=%s error=%s", kind,
-                            error_class(exc))
+                            error_class(failure))
         return outcome
 
 
