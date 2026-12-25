@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Collection, List, Optional, Tuple
 
 from cogno_observability.access_log import Digest
-from cogno_observability.alerts.bounded import attempt, within
+from cogno_observability.alerts.bounded import STEP_S, attempt, within
 from cogno_observability.alerts.conditions import (Alert, AlertDelivery, AlertTexts, positive_seconds,
                                                    reserved_id, shown)
 from cogno_observability.alerts.ledger import instant, slot_of, utc
@@ -120,7 +120,7 @@ class TenantOperatorDelivery:
                  platform_tenant: "Optional[Callable[[], str]]" = None,
                  broadcast_deployment_alerts: bool = False, audit: Any = None, actor: str = "",
                  audit_action: str = "alert.delivered", digest: "Optional[Digest]" = None,
-                 within_s: float = 3.0) -> None:
+                 within_s: float = STEP_S) -> None:
         self._texts, self._directory, self._send = texts, directory, send
         self._platform_tenant = platform_tenant
         self._broadcast = broadcast_deployment_alerts is True

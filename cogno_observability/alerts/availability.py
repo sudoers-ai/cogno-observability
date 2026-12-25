@@ -9,6 +9,10 @@ already wrong, so an incident in progress is not invisible.
 answers one word of its own closed list, and ``delivering()``, whose ``True`` means a notice may leave. The
 claim, the stored outcome, the recipient and the audit row are its own.
 
+**Nothing here waits for ever.** A source, a read of the rows, a language and a notice have ``timeout_s``
+each. A source that hangs, or raises, is one line, and what it speaks for is ``unmeasured`` until it answers
+again: never the last thing it said, which may have been ``ok``.
+
 **The host being DOWN is not here, and cannot be**: a dead process sends nothing. That watch belongs to
 something outside it."""
 
@@ -21,8 +25,9 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (Any, Awaitable, Callable, Collection, Dict, Iterable, List, Mapping, Optional,
-                    Sequence, Tuple)
+                    Sequence, Set, Tuple)
 
+from cogno_observability.alerts.bounded import STEP_S, attempt, within
 from cogno_observability.alerts.conditions import fill, kind_name, pick, positive_seconds
 from cogno_observability.alerts.ledger import (DOWN, RECOVERED, Ledger, instant, parse_instant, slot_of,
                                                utc)
@@ -33,11 +38,14 @@ from cogno_observability.alerts.targets import (FAILING, INSUFFICIENT, OK, READI
 from cogno_observability.exc_log import error_class
 
 __all__ = ["AvailabilityMonitor", "CountedNotice", "NoticeFrame", "NoticeTexts", "RETRY_OUTCOMES",
-           "SNAPSHOT", "UNRECORDED", "answered", "facts_of", "interval_from", "run_forever"]
+           "SNAPSHOT", "UNMEASURED", "UNRECORDED", "answered", "facts_of", "interval_from", "run_forever"]
 
 log = logging.getLogger(__name__)
 
 SNAPSHOT = "snapshot"
+#: The state of a target whose source did not answer in the last pass. ``insufficient`` is a source that
+#: answered that it has no data. Neither opens nor closes anything.
+UNMEASURED = "unmeasured"
 #: A notice this process could not write down: the ledger was unreadable. Asked again.
 UNRECORDED = "unrecorded"
 #: The outcomes after which a notice is offered again while it still matters: the door said no, or there
@@ -68,7 +76,8 @@ class NoticeFrame:
 
 class NoticeTexts:
     """The notice a person reads: simple words, no target name, no reading, no instant. A snapshot gives
-    counts, never the names of routines."""
+    counts, never the names of routines: ``{loops_ok}``, ``{loops_bad}``, ``{loops_nodata}``, ``{failing}``,
+    ``{unmeasured}`` (the targets nobody could read) and ``{open}``."""
 
     def __init__(self, targets: "Mapping[str, Target]",
                  frames: "Optional[Mapping[str, NoticeFrame]]" = None, *, default_language: str = "en",
@@ -87,6 +96,7 @@ class NoticeTexts:
                       "loops_bad": len(signal.get("loops_degraded") or ()),
                       "loops_nodata": _count(signal.get("loops_nodata")),
                       "failing": len(signal.get("targets_failing") or ()),
+                      "unmeasured": len(signal.get("unmeasured") or ()),
                       "open": _count(signal.get("open"))}
             lines = [fill(line, **counts) for line in frame.snapshot]
         elif signal.get("phase") == RECOVERED:
@@ -156,7 +166,9 @@ class AvailabilityMonitor:
       default;
     * ``loop_target`` names the target whose subjects are background loops, for the snapshot;
     * ``clock`` gives the instants a notice carries, ``mono`` the retry cadence. The hysteresis is counted
-      in READINGS, so a clock that steps opens and closes nothing.
+      in READINGS, so a clock that steps opens and closes nothing;
+    * ``timeout_s`` is what each source, each read of the rows, each language and each notice may take. A
+      notice that was cut short is ``unrecorded``, and is offered again under the same key.
 
     :meth:`tick` never raises."""
 
@@ -167,7 +179,7 @@ class AvailabilityMonitor:
                  clock: "Optional[Callable[[], datetime]]" = None,
                  mono: "Optional[Callable[[], float]]" = None, level: str = "alert",
                  rule: str = "availability", delivered: str = "delivered",
-                 retry_outcomes: "Collection[str]" = RETRY_OUTCOMES) -> None:
+                 retry_outcomes: "Collection[str]" = RETRY_OUTCOMES, timeout_s: float = STEP_S) -> None:
         if isinstance(lookback_days, bool) or not isinstance(lookback_days, int) or not (
                 1 <= lookback_days <= 3660):
             raise ValueError("lookback_days: a whole number between 1 and 3660")
@@ -178,10 +190,13 @@ class AvailabilityMonitor:
         self._mono = mono or time.monotonic
         self._retry_s = positive_seconds("retry_s", retry_s)
         self._slot_s = positive_seconds("snapshot_slot_s", snapshot_slot_s)
+        self._timeout_s = positive_seconds("timeout_s", timeout_s)
         self._lookback = timedelta(days=lookback_days)
         self._level, self._rule, self._told = level, rule, delivered
         self._retry = frozenset(retry_outcomes) | {UNRECORDED}
         self._runs: "Dict[Key, _Run]" = {}
+        #: What each source spoke for the last time it answered.
+        self._speaks_for: "List[Set[Key]]" = [set() for _ in self._sources]
         self._pending: "Dict[Key, _Pending]" = {}
         self._loaded = False
         self._ticked_at: Optional[float] = None
@@ -192,7 +207,8 @@ class AvailabilityMonitor:
     def reading_state(self, target: str, subject: str = "", *,
                       max_age_s: "Optional[float]" = None) -> str:
         """The last reading of a target; ``insufficient`` when there is none, or when the last pass is
-        older than ``max_age_s``: a stale ``ok`` is not an ``ok``."""
+        older than ``max_age_s``: a stale ``ok`` is not an ``ok``. ``unmeasured`` when its source did not
+        answer in the last pass."""
         run = self._runs.get((target, subject))
         if run is None or self._ticked_at is None:
             return INSUFFICIENT
@@ -210,14 +226,16 @@ class AvailabilityMonitor:
                 for (target, subject), run in sorted(self._runs.items())]
 
     def snapshot_facts(self) -> "Dict[str, Any]":
-        """What this process sees right now, in closed names and counts."""
+        """What this process sees right now, in closed names and counts. ``unmeasured`` names the targets whose
+        source did not answer: they are in no other list, and such a loop counts as one with no data."""
         loops = {s: run.state for (t, s), run in self._runs.items() if t == self._loops}
         states = list(loops.values())
         return {"loops_ok": states.count(OK),
                 "loops_degraded": sorted(n for n, state in loops.items() if state == FAILING),
-                "loops_nodata": states.count(INSUFFICIENT),
+                "loops_nodata": states.count(INSUFFICIENT) + states.count(UNMEASURED),
                 "targets_failing": sorted(t for (t, _s), run in self._runs.items()
                                           if t != self._loops and run.state == FAILING),
+                "unmeasured": sorted({t for (t, _s), run in self._runs.items() if run.state == UNMEASURED}),
                 "open": sum(run.incident is not None for run in self._runs.values())}
 
     def delivering(self) -> bool:
@@ -236,16 +254,20 @@ class AvailabilityMonitor:
         """One pass over every source. Returns the notices handed over:
         ``[{target, subject, phase, outcome}]``."""
         events: "List[Dict[str, str]]" = []
+        read: "Set[Key]" = set()
+        silent: "Set[Key]" = set()
         try:
-            readings: "List[Any]" = []
-            for source in self._sources:
+            readings: "List[Tuple[int, Any]]" = []
+            for number, source in enumerate(self._sources):
                 try:
-                    readings.extend(await source())
+                    readings += [(number, reading) for reading in await within(source, self._timeout_s)]
+                    self._speaks_for[number] = set()
                 except Exception as exc:  # noqa: BLE001 — a source that cannot be read says nothing
+                    silent |= self._speaks_for[number]
                     log.warning("event=availability_source_failed source=%s error=%s",
                                 clean_value(getattr(source, "__name__", "source")), error_class(exc))
             await self._load()
-            for reading in readings:
+            for number, reading in readings:
                 if (not isinstance(reading, Reading) or reading.target not in self._targets
                         or reading.state not in READING_STATES):
                     state = getattr(reading, "state", "")
@@ -253,10 +275,16 @@ class AvailabilityMonitor:
                                 declared_name(getattr(reading, "target", ""), self._targets),
                                 state if state in READING_STATES else UNDECLARED)
                     continue
-                events.extend(await self._step(self._targets[reading.target].told(reading)))
+                told = self._targets[reading.target].told(reading)
+                self._speaks_for[number].add((told.target, told.subject))
+                read.add((told.target, told.subject))
+                events.extend(await self._step(told))
             events.extend(await self._retry_recoveries())
         except Exception as exc:  # noqa: BLE001 — the loop goes on to its next reading
+            silent = set(self._runs)               # what this pass did not reach was not measured by it
             log.warning("event=availability_tick_failed error=%s", error_class(exc))
+        for key in silent - read:
+            self._runs[key].state, self._runs[key].value = UNMEASURED, ""
         self._ticked_at = self._mono()
         return events
 
@@ -270,6 +298,7 @@ class AvailabilityMonitor:
             if not self._announced:
                 now, facts = utc(self._now()), self.snapshot_facts()
                 degraded, failing = facts["loops_degraded"], facts["targets_failing"]
+                unmeasured = facts["unmeasured"]
                 self._snapshot = _Pending(day=now.date().isoformat(), signal={
                     "counter": f"{self._ledger.prefix}{SNAPSHOT}#{slot_of(now, self._slot_s)}",
                     "level": self._level, "rule": self._rule, "target": SNAPSHOT, "subject": "",
@@ -277,7 +306,8 @@ class AvailabilityMonitor:
                     "value": (f"loops_ok={facts['loops_ok']} "
                               f"loops_degraded={','.join(degraded) or '-'} "
                               f"loops_nodata={facts['loops_nodata']} "
-                              f"targets_failing={','.join(failing) or '-'} open={facts['open']}"),
+                              f"targets_failing={','.join(failing) or '-'} open={facts['open']}"
+                              + (f" unmeasured={','.join(unmeasured)}" if unmeasured else "")),
                     **facts})
                 self._announced = True
             pending = self._snapshot
@@ -300,8 +330,9 @@ class AvailabilityMonitor:
 
     async def _rows(self) -> "List[Mapping[str, Any]]":
         today = utc(self._now()).date()
-        rows = await self._store.list_alerts(self._recipient(), since=today - self._lookback,
-                                             until=today + timedelta(days=1))
+        tenant = self._recipient()
+        rows = await within(lambda: self._store.list_alerts(
+            tenant, since=today - self._lookback, until=today + timedelta(days=1)), self._timeout_s)
         return [r for r in rows if self._ledger.owns(r)]
 
     async def _load(self) -> None:
@@ -421,8 +452,12 @@ class AvailabilityMonitor:
                 "phase": phase, "since": incident.since, **extra}
 
     async def _language(self, tenant: str) -> str:
+        ask = self._language_of
+        if ask is None:
+            return ""
+        found, _ = await attempt(lambda: ask(tenant), self._timeout_s)
         try:
-            return str(await self._language_of(tenant) or "") if self._language_of is not None else ""
+            return str(found or "")
         except Exception:  # noqa: BLE001 — a notice never fails for want of a language
             return ""
 
@@ -430,9 +465,9 @@ class AvailabilityMonitor:
         try:
             tenant = self._recipient()
             language = await self._language(tenant)
-            return str(await self._delivery.deliver_one(
+            return str(await within(lambda: self._delivery.deliver_one(
                 tenant, day, signal, render=lambda _t, _d, s: self._texts.render(s, language),
-                facts=facts_of))
+                facts=facts_of), self._timeout_s))
         except Exception as exc:  # noqa: BLE001 — nothing propagates out of an alert
             _unrecorded((signal["target"], signal["subject"]), signal["phase"], exc)
             return UNRECORDED
@@ -455,19 +490,20 @@ class CountedNotice:
     name it may give: any other is counted as ``undeclared``, so the text of an error never travels. A
     count that is not a positive whole number is dropped. The signal's key is
     ``<prefix><kind>#<slot>``. Returns the delivery's outcome, ``""`` when there was nothing to say or
-    no company to say it to, and the second is a line. Never raises."""
+    no company to say it to, and the second is a line. The delivery has ``timeout_s``. Never raises."""
 
     def __init__(self, kind: str, *, delivery: Any, render: "Callable[[str, str, Any], str]",
                  error_name: "Callable[[Any], str]", slot_s: float,
                  clock: "Optional[Callable[[], datetime]]" = None, prefix: str = "condition.",
                  level: str = "alert", rule: str = "condition",
-                 words: "Collection[str]" = ()) -> None:
+                 words: "Collection[str]" = (), timeout_s: float = STEP_S) -> None:
         if kind != kind_name(kind):
             raise ValueError("a kind is written with a-z, 0-9 and _ (40 at most)")
         self._kind, self._delivery, self._render, self._error_name = kind, delivery, render, error_name
         self._slot_s, self._words = positive_seconds("slot_s", slot_s), declared_words(words)
         self._now = clock or (lambda: datetime.now(timezone.utc))
         self._prefix, self._level, self._rule = prefix, level, rule
+        self._timeout_s = positive_seconds("timeout_s", timeout_s)
 
     def counted(self, errors: Any) -> "Dict[str, int]":
         """``{error class: count}`` as it may be stored and sent."""
@@ -493,10 +529,11 @@ class CountedNotice:
                       "detail": clean_value(f"count={total} errors=" + ",".join(
                           f"{name}:{count}" for name, count in counted.items())),
                       "count": total, "errors": counted, "at": instant(now)}
-            return str(await self._delivery.deliver_one(
+            return str(await within(lambda: self._delivery.deliver_one(
                 tenant, now.date().isoformat(), signal, render=self._render,
                 facts=lambda sig: {k: sig.get(k)
-                                   for k in ("kind", "detail", "count", "errors", "at")}))
+                                   for k in ("kind", "detail", "count", "errors", "at")}),
+                self._timeout_s))
         except Exception as exc:  # noqa: BLE001 — a notice is never why the pass died
             log.warning("event=counted_notice_failed kind=%s error=%s", self._kind, error_class(exc))
             return UNRECORDED
@@ -520,13 +557,12 @@ def interval_from(raw: Any, default: float) -> float:
 
 
 async def answered(read: "Callable[[], Awaitable[Any]]", *, timeout_s: float) -> bool:
-    """Did a live read answer in time? Never raises; a cancellation still unwinds."""
-    try:
-        await asyncio.wait_for(read(), timeout=timeout_s)
-        return True
-    except Exception as exc:  # noqa: BLE001 — a failed read IS the reading
-        log.warning("event=availability_read_failed error=%s", error_class(exc))
-        return False
+    """Did a live read answer in time? One that does not stop when it is told to is not waited for either.
+    Never raises; a cancellation still unwinds."""
+    _, error = await attempt(read, timeout_s)
+    if error is not None:                          # a failed read IS the reading
+        log.warning("event=availability_read_failed error=%s", error_class(error))
+    return error is None
 
 
 async def run_forever(monitor: AvailabilityMonitor, *, every_s: float,

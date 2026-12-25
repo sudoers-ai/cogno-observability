@@ -10,11 +10,11 @@ import pytest
 
 from cogno_observability.alerts import (AvailabilityMonitor, CountedNotice, Ledger, NoticeFrame,
                                         NoticeTexts, Reading, Target, declare, run_forever)
-from cogno_observability.alerts.availability import UNRECORDED, answered, interval_from
+from cogno_observability.alerts.availability import UNMEASURED, UNRECORDED, answered, interval_from
 from cogno_observability.alerts.ledger import instant, parse_instant, slot_of, subject_name, utc
 from cogno_observability.alerts.targets import (FAILING, INSUFFICIENT, OK, alive_reading, health_reading,
                                                 loop_readings, probe_reading, queue_reading)
-from alerts_fixtures import TOKEN, Boom, Door, OneDelivery
+from alerts_fixtures import TOKEN, Boom, Door, Hangs, OneDelivery, timed
 
 UTC = timezone.utc
 START = datetime(2031, 5, 14, 23, 50, tzinfo=UTC)
@@ -505,6 +505,187 @@ async def test_without_clocks_the_machines_are_used():
     assert await one.see(("door", FAILING)) == [("door", "down", "delivered")]
     assert before <= parse_instant(one.delivery.calls[0].signal["since"]) <= datetime.now(UTC)
     assert one.monitor.reading_state("door", max_age_s=60) == FAILING
+
+
+# ── what does not answer ────────────────────────────────────────────────────────────────────
+class Source:
+    """A source whose answer is chosen from outside: readings, an error to raise, or one that hangs."""
+
+    __name__ = "queue"
+
+    def __init__(self, *readings):
+        self.now = [Reading(*r) for r in readings]
+
+    async def __call__(self):
+        if self.now is Hangs:
+            await Hangs()()
+        if isinstance(self.now, BaseException):
+            raise self.now
+        return self.now
+
+
+@pytest.mark.parametrize("silence, error", [(Hangs, "TimeoutError"), (Boom(), "Boom"),
+                                            (asyncio.CancelledError(), "RuntimeError"), (None, "TypeError")],
+                         ids=["hangs", "raises", "cancelled", "nothing"])
+def test_a_source_that_does_not_answer_is_unmeasured_and_a_line_and_the_others_are_read(silence, error, caplog):
+    first, second = Source(("oven", OK), ("loops", OK, "a"), ("loops", FAILING, "b")), Source(("door", OK))
+
+    async def go():
+        one = rig(sources=[first, second], timeout_s=2)
+        await one.monitor.tick()
+        assert one.monitor.reading_state("oven", max_age_s=60) == OK
+        first.now, second.now = silence, [Reading("door", FAILING)]
+        began = asyncio.get_running_loop().time()
+        events = await one.monitor.tick()
+        return one, events, asyncio.get_running_loop().time() - began
+    (one, events, took), _ = timed(go())
+    assert [(e["target"], e["phase"]) for e in events] == [("door", "down")]         # the pass went on
+    assert took == (2 if silence is Hangs else 0)
+    assert lines(caplog) == [f"event=availability_source_failed source=queue error={error}"]
+    assert [one.monitor.reading_state(*key, max_age_s=60) for key in (
+        ("oven", ""), ("loops", "a"), ("loops", "b"), ("door", ""))] == [UNMEASURED] * 3 + [FAILING]
+    rows = {(r["target"], r["subject"]): r for r in one.monitor.summary()}
+    assert (rows["oven", ""]["value"], rows["oven", ""]["ok_readings"]) == ("", 1)
+    assert rows["loops", "b"]["open"] is True                                         # and it closed nothing
+    assert one.monitor.snapshot_facts() == {
+        "loops_ok": 0, "loops_degraded": [], "loops_nodata": 2, "targets_failing": ["door"],
+        "unmeasured": ["loops", "oven"], "open": 2}
+
+
+async def test_what_was_unmeasured_is_read_again_and_its_runs_go_on():
+    source = Source(("oven", FAILING))
+    one = rig(sources=[source])
+    await one.monitor.tick()
+    source.now = Boom()
+    assert await one.monitor.tick() == [] and one.monitor.reading_state("oven") == UNMEASURED
+    source.now = [Reading("oven", FAILING)]                                 # the second of the two it needs
+    assert [e["phase"] for e in await one.monitor.tick()] == ["down"]
+    assert one.monitor.reading_state("oven") == FAILING
+    source.now = []                                                          # it answered, and says nothing
+    await one.monitor.tick()
+    source.now = Boom()
+    await one.monitor.tick()
+    assert one.monitor.reading_state("oven") == FAILING
+
+
+async def test_a_target_two_sources_speak_for_is_measured_by_the_one_that_answers():
+    first, second = Source(("oven", OK)), Source(("oven", FAILING))
+    one = rig(sources=[first, second])
+    await one.monitor.tick()
+    first.now = Boom()
+    await one.monitor.tick()
+    assert one.monitor.reading_state("oven") == FAILING
+    assert rig(sources=[Source()]).monitor.reading_state("oven") == INSUFFICIENT       # never read is no data
+
+
+async def test_a_pass_that_broke_leaves_no_old_ok_behind(caplog):
+    one = rig()
+    await one.see(("door", OK), ("oven", OK))
+
+    async def odd(_reading):
+        raise Boom()
+    one.monitor._step = odd
+    assert await one.see(("door", OK), ("oven", OK)) == []
+    assert one.monitor.reading_state("oven") == UNMEASURED
+    assert lines(caplog) == ["event=availability_tick_failed error=Boom"]
+    caplog.clear()
+
+
+@pytest.mark.parametrize("place, took, line", [
+    ("store", 4, "event=availability_unrecorded target=door subject=- phase=down error=TimeoutError"),
+    ("delivery", 2, "event=availability_unrecorded target=door subject=- phase=down error=TimeoutError"),
+    ("language", 2, None)])
+def test_a_store_a_delivery_and_a_language_that_hang_cost_a_bounded_wait(place, took, line, caplog):
+    async def stuck(*_a, **_k):
+        await Hangs()()
+    door = OneDelivery(on=False)
+    if place != "language":
+        setattr(door, {"store": "list_alerts", "delivery": "deliver_one"}[place], stuck)
+    one = Rig(door, timeout_s=2, language_of=stuck if place == "language" else None)
+    events, seconds = timed(one.see(("door", FAILING)))
+    assert events == [("door", "down", "delivered" if place == "language" else UNRECORDED)]
+    assert seconds == pytest.approx(took)
+    unreadable = ["event=availability_ledger_unreadable error=TimeoutError"] if place == "store" else []
+    assert lines(caplog) == unreadable + ([line] if line else [])
+
+
+def test_the_watch_goes_on_with_everything_stuck_and_comes_back(caplog):
+    """Every place hangs for the first three passes; the loop is never told, and the fourth pass works."""
+    source, passes = Source(), []
+
+    class Stuck(OneDelivery):
+        async def deliver_one(self, *given, **more):
+            if len(passes) < 3:
+                await Hangs()()
+            return await super().deliver_one(*given, **more)
+
+        async def list_alerts(self, *given, **more):
+            if len(passes) < 3:
+                await Hangs()()
+            return await super().list_alerts(*given, **more)
+    one = Rig(Stuck(on=True), sources=[source, Source(("door", FAILING))], retry_s=1)
+
+    def ticked(_error):
+        passes.append(asyncio.get_running_loop().time())
+        one.mono += 60
+        source.now = Hangs if len(passes) < 3 else [Reading("oven", OK)]
+    source.now = Hangs
+
+    async def watch():
+        work = asyncio.ensure_future(run_forever(one.monitor, every_s=60, on_tick=ticked))
+        await asyncio.sleep(400)
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+    timed(watch())
+    assert len(passes) >= 4 and passes[0] > 60 and all(b - a < 80 for a, b in zip(passes, passes[1:]))
+    assert [(c.signal["phase"], c.outcome) for c in one.delivery.calls] == [("down", "delivered"),
+                                                                          ("snapshot", "delivered")]
+    assert lines(caplog).count("event=availability_source_failed source=queue error=TimeoutError") == 3
+    assert one.monitor.reading_state("oven") == OK
+
+
+async def test_a_snapshot_names_what_nobody_could_read_only_when_there_is_something():
+    source = Source(("oven", OK), ("loops", OK, "a"))
+    one = rig(sources=[source])
+    await one.monitor.run_once()
+    source.now, one.delivery.on = Boom(), True
+    await one.monitor.run_once()
+    [call] = one.delivery.calls
+    assert call.signal["value"] == ("loops_ok=0 loops_degraded=- loops_nodata=1 targets_failing=- open=0 "
+                                    "unmeasured=loops,oven")
+    assert NoticeTexts(TARGETS, {"en": NoticeFrame(snapshot=("{unmeasured} unread",))}).render(
+        call.signal) == "2 unread"
+    assert "routines: 0 ok, 0 with a problem, 1 with no data yet" in call.text
+
+
+@pytest.mark.parametrize("seconds", [0, -1, math.inf, math.nan, None, True], ids=str)
+def test_a_wait_that_is_not_one_is_refused(seconds):
+    with pytest.raises(ValueError):
+        rig(timeout_s=seconds)
+    with pytest.raises(ValueError):
+        counted(OneDelivery(), timeout_s=seconds)
+
+
+def test_nobody_chose_a_wait_and_there_is_one(caplog):
+    class Stuck:
+        async def deliver_one(self, *_a, **_k):
+            await Hangs()()
+    assert timed(counted(Stuck())("t1", {"Timeout": 1})) == (UNRECORDED, pytest.approx(3))
+    assert timed(counted(Stuck(), timeout_s=1)("t1", {"Timeout": 1})) == (UNRECORDED, pytest.approx(1))
+    assert lines(caplog) == ["event=counted_notice_failed kind=jobs_dropped error=TimeoutError"] * 2
+    source = Source()
+    source.now = Hangs
+    assert timed(rig(sources=[source]).monitor.tick()) == ([], pytest.approx(3))
+
+
+def test_a_live_read_that_does_not_stop_is_not_waited_for(caplog):
+    async def gave_up():
+        raise asyncio.CancelledError()
+    assert timed(answered(Hangs("goes on"), timeout_s=5)) == (False, pytest.approx(5))
+    assert timed(answered(gave_up, timeout_s=5)) == (False, 0)
+    assert lines(caplog) == ["event=availability_read_failed error=TimeoutError",
+                             "event=availability_read_failed error=CancelledError"]
 
 
 # ── the snapshot ────────────────────────────────────────────────────────────────────────────

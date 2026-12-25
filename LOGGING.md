@@ -107,8 +107,8 @@ exception, a chat, an address or a token.
 | `cogno_observability.alerts.operator` | `ops_alert_operator_delivery_failed` / `ops_alert_operator_unresolved` / `ops_alert_delivered_audit_failed`: the delivery, the store or the audit row failed | WARNING |
 | `cogno_observability.alerts.operator` | `ops_condition_fallback` / `ops_condition_operator_unread`: the platform has no operator, or it could not be read | WARNING |
 | `cogno_observability.alerts.availability` | `availability_started`: the interval, and whether notices leave | INFO |
-| `cogno_observability.alerts.availability` | `availability_source_failed` / `availability_undeclared`: a source raised, or read something no target declares | WARNING |
-| `cogno_observability.alerts.availability` | `availability_ledger_unreadable` / `availability_unrecorded`: the rows could not be read, or a notice could not be written | WARNING |
+| `cogno_observability.alerts.availability` | `availability_source_failed` / `availability_undeclared`: a source raised or did not answer in its time (`TimeoutError`), or read something no target declares | WARNING |
+| `cogno_observability.alerts.availability` | `availability_ledger_unreadable` / `availability_unrecorded`: the rows could not be read, or a notice could not be written, or neither answered in its time | WARNING |
 | `cogno_observability.alerts.availability` | `availability_tick_failed` / `availability_snapshot_failed` / `availability_hook_failed`: a pass, the snapshot or a hook of the host raised | WARNING |
 | `cogno_observability.alerts.availability` | `availability_read_failed` / `availability_bad_interval` / `counted_notice_failed`: a live read, a setting or a counted notice | WARNING |
 | `cogno_observability.alerts.availability` | `counted_notice_refused`: a count for no company | WARNING |

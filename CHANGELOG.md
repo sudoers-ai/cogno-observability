@@ -51,7 +51,8 @@
     the next is sent. The companies share a page, and the deployment has its own. `on_undelivered` is called once, with how many, when none was. The HTTP clients' own lines lose the bot token, whole or cut, and
     a line that cannot be rewritten is replaced.
   - `AvailabilityMonitor` turns readings into incidents, each told once with its recovery, over rows the
-    host stores: a restart adopts what is open.
+    host stores: a restart adopts what is open. Every source, read and notice has its own time, and what a
+    source that did not answer speaks for is `unmeasured`, never the last thing it said.
   - The texts, the recipients and the switches are parameters; it reads no environment variable, and it
     deletes no row: the retention is the host's.
 

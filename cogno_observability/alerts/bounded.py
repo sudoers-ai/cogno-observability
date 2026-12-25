@@ -13,7 +13,10 @@ from typing import Any, Awaitable, Callable, Optional, Set, Tuple
 
 from cogno_observability.exc_log import error_class
 
-__all__ = ["attempt", "within"]
+__all__ = ["STEP_S", "attempt", "within"]
+
+#: How long one step outside the process has when nobody said: a read, a send, a row.
+STEP_S = 3.0
 
 #: The calls that were told to stop and have not yet: a task nobody holds can be collected while it runs.
 _STOPPING: "Set[asyncio.Task[Any]]" = set()

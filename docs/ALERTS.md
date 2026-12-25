@@ -137,6 +137,15 @@ The key of an incident comes from the stored rows (`Ledger`), so a restart adopt
 processes say it once. The delivery is the host's: `deliver_one(tenant, day, signal, render=…, facts=…)`
 answers an outcome, and `delivering()` answering `True` means a notice may leave.
 
+* **Nothing it asks can stop it.** Each source, each read of the rows, each language and each notice has
+  `timeout_s`, 3 seconds unless the host says otherwise; a pass takes at most the sum of them, and the loop
+  goes on. A source that hangs or raises is one line, `availability_source_failed`, with the class of its error.
+* **What such a source speaks for is `unmeasured` until it answers again**, in `reading_state`, in `summary` and
+  in the `unmeasured` list of `snapshot_facts`: never the last thing it said, which may have been `ok`. It opens
+  nothing and closes nothing, like `insufficient`, which is a source that answered that it has no data. A health
+  route that shows a target reads both words as "not known".
+* A notice cut short is `unrecorded`, and is offered again under the same key. Give `timeout_s` more than the
+  delivery's own steps need, and let the delivery's claim on that key answer for a notice that had left.
 * When the delivery turns on, one snapshot says what is already wrong, in counts.
 * A notice the door did not take is offered again every `retry_s` while it still matters.
 * An empty `tenant()` reads nothing and sends nothing.
