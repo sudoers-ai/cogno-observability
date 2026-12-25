@@ -41,7 +41,7 @@ from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequ
 
 from cogno_observability.access_log import Digest
 from cogno_observability.alerts.bounded import attempt
-from cogno_observability.alerts.grouped import HELD
+from cogno_observability.alerts.grouped import HELD, OneOfMany
 from cogno_observability.alerts.redaction import (UNDECLARED, declared_name, declared_words, evidence,
                                                   flat, one_line)
 from cogno_observability.audit import AuditEvent
@@ -311,7 +311,8 @@ class Alerts:
       alert. It leaves only when ``armed()`` answers ``True`` itself. An object without that answer is a
       deployment that thinks it alerts somebody and does not, so it is said;
     * ``operator_delivery`` reaches the person a tenant named for its own alerts. It has no lock here:
-      a tenant that named somebody has decided;
+      a tenant that named somebody has decided. The kinds no table declares have one message between them,
+      so a company is told it once per ``cooldown_s``, and each one held is a line with how many there were;
     * ``on_undelivered(alert, how_many)`` is told when the pager took no page of a condition, for the host
       that counts how often its own pager failed. The alerts of one condition that were out at the same
       moment are one call, with how many they were, and one the pager HELD, because a page had said it, is
@@ -343,6 +344,7 @@ class Alerts:
         self._verbatim = verbatim_detail is True
         self._last: "dict[tuple[str, str], float]" = {}
         self._pages: "dict[tuple[bool, str], _Pages]" = {}
+        self._unnamed = OneOfMany(self._cooldown, self._each_s, self._now)
         #: How many alerts the latch swallowed.
         self.suppressed = 0
 
@@ -403,7 +405,15 @@ class Alerts:
         operator = self._operator
         if operator is None:
             return
-        _, error = await attempt(lambda: operator.deliver(alert), self._each_s)
+
+        async def tell() -> Any:
+            return await operator.deliver(alert)
+        unnamed = alert.kind not in self._conditions
+        answer, error = await attempt(
+            (lambda: self._unnamed.send(alert.tenant_id, tell)) if unnamed else tell, self._each_s)
+        if unnamed and answer is HELD:
+            log.warning("event=ops_alert_operator_held kind=%s held=%s — the same message had just been "
+                        "taken for this company", alert.kind, self._unnamed.held)
         if error is not None:                      # one outage must never become two
             log.warning("event=ops_alert_operator_delivery_failed kind=%s error=%s", alert.kind,
                         error_class(error))

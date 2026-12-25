@@ -10,9 +10,11 @@ from types import SimpleNamespace as Row
 
 import pytest
 
-from cogno_observability.alerts import Alerts, TelegramAlertDelivery
+from cogno_observability.alerts import (Alerts, ConditionDelivery, TelegramAlertDelivery,
+                                        TenantOperatorDelivery)
 from cogno_observability.alerts.grouped import HELD, OneOfMany
-from alerts_fixtures import BOX, CONDITIONS, TEXTS, TOKEN, Boom, Clock, Door, Hangs, timed
+from alerts_fixtures import (BOX, CONDITIONS, TEXTS, TOKEN, Boom, Clock, Door, Hangs, OneDelivery, Tenants,
+                             directory, tenant, timed)
 
 TAKEN = 200
 
@@ -176,6 +178,51 @@ def test_a_notice_has_an_end_too(caplog):
     answer, took = timed(pager(Carrier("hang")).send_notice("a notice"))
     assert answer is False and took == pytest.approx(4)
     assert [r.getMessage() for r in caplog.records] == ["event=ops_notice_failed error=TimeoutError status=-"]
+
+
+# ── the operator of a company ───────────────────────────────────────────────────────────────
+def two_companies():
+    return directory(Tenants(t1=tenant("ana-1", "en", "Clay"), t2=tenant("bea-2"), home=tenant("root-1")))
+
+
+@pytest.mark.parametrize("at_once", [True, False], ids=["at-once", "one-by-one"])
+@pytest.mark.parametrize("by_notice", [False, True], ids=["channel", "notices"])
+def test_fifty_names_nobody_declared_are_one_message_to_the_operator(at_once, by_notice, caplog):
+    send, one, sink = Door(), OneDelivery(), Door()
+    operator = (ConditionDelivery(TEXTS, two_companies(), delivery=one, slot_s=1800, platform_tenant=lambda: "home")
+                if by_notice else TenantOperatorDelivery(TEXTS, two_companies(), send=send))
+    clock = Clock()
+
+    async def go():
+        alerts = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, sinks=[sink], now=clock,
+                        operator_delivery=operator)
+        work = [alerts.raise_alert(f"wrote this {n}", tenant_id=who) for n in range(50) for who in ("t1", "t2")]
+        work.append(alerts.raise_alert("van_lost", tenant_id="t1"))                # a declared one is its own
+        assert (await asyncio.gather(*work) if at_once else [await each for each in work]) == [True] * 101
+        clock.at = 60
+        await alerts.raise_alert("wrote this 7", tenant_id="t1")                   # and the wait has an end
+    timed(go())
+    told = [(c.tenant, c.text) for c in one.calls] if by_notice else [(t, text) for t, _, text in send.given]
+    unknown = "(unrecognised condition)"
+    assert sorted(told) == [("t1", f"Pottery · Clay\n{unknown}")] * 2 + [
+        ("t1", "Pottery · Clay\nThe van does not answer.\n→ Call the driver."),
+        ("t2", f"Pottery · this company\n{unknown}")]
+    assert len({alert.kind for (alert,) in sink.given}) == 51 and len(sink.given) == 102      # each is written
+    held = [r.getMessage() for r in caplog.records if "ops_alert_operator_held" in r.getMessage()]
+    assert len(held) == 98 and held[-1].endswith(
+        "held=98 — the same message had just been taken for this company")
+
+
+@pytest.mark.parametrize("answer", [False, Boom()], ids=["refused", "raised"])
+def test_a_message_the_operator_was_not_given_holds_no_other(answer):
+    send = Door(answer, answer)
+
+    async def go():
+        alerts = Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, now=loop_clock,
+                        operator_delivery=TenantOperatorDelivery(TEXTS, two_companies(), send=send))
+        await asyncio.gather(*(alerts.raise_alert(f"wrote this {n}", tenant_id="t1") for n in range(5)))
+    timed(go())
+    assert len(send.given) == 3
 
 
 # ── the grouping by itself ──────────────────────────────────────────────────────────────────

@@ -95,6 +95,7 @@ exception, a chat, an address or a token.
 | `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink raised or did not answer in its time, the emission point raised, or the caller's alerter did | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_delivery_disabled` / `ops_alert_switch_unreadable`: a pager is wired and its switch is off, or raised and was read as off | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_delivery_failed` / `ops_alert_operator_delivery_failed`: a delivery raised, or did not answer in its time (`TimeoutError`) | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_operator_held`: a kind no table declares, whose message had just been taken for the same company; how many were held since the start | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_hook_failed`: the host's `on_undelivered` raised | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_outward_armed`: at the start, a pager can reach a person | INFO |
 | `cogno_observability.alerts.conditions` | `ops_alert_outward_wired_but_disabled` / `ops_alert_outward_enabled_but_unconfigured` / `ops_alert_transport_build_failed`: at the start, it cannot | WARNING |

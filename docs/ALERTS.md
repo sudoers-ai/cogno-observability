@@ -51,6 +51,9 @@ A client the host builds on another library logs under another name: call
 * An alert about a company goes to the operator that company named, and to nobody when it named none.
 * **Nobody to tell is said** (`ops_alert_no_operator`), and so is an alert raised with nothing wired behind it
   (`ops_alert_unheard`). Each is one line with the kind.
+* **The kinds nobody declared are one message for a company**, once per `cooldown_s`: they all read the same.
+  Each is still written in every sink under its own digest, and each one held is a line with the count
+  (`ops_alert_operator_held`). As with the pager, one is held only by a message that was taken.
 * An alert about the deployment goes to the platform's operator. `broadcast_deployment_alerts=True` sends
   it to every tenant's operator: each customer then learns of a state of the machine.
 * A company's name is shown only to that company. An alert about a company whose name is unknown says "this
