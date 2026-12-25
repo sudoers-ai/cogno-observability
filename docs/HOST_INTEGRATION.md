@@ -270,6 +270,69 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
 - **An exception's text is not covered.** `exc_info=True` prints the message of whatever was raised.
   Write its class instead (`cogno_observability.error_class`).
 
+## The turn audit
+
+Build one `Outcomes` and one `AlertRule` at the start and call their methods: they hold the words, the
+floors and the thresholds of the deployment.
+
+```python
+turns, coverage = await collect(
+    sessions, tenant_id, outcomes=outcomes, tz=tenant_zone,
+    skip_scope=lambda scope: scope in internal_scopes,      # must answer False for a scope to be read
+    stamps=stamps_reader(connect_read_only))                # a function that opens YOUR connection
+doc = report(turns, coverage, outcomes=outcomes, ceilings=CEILINGS, since=since, until=until,
+             tz_name=str(tenant_zone))
+```
+
+* `connect_read_only()` is an async context manager over a PostgreSQL connection whose transactions are
+  read-only. The package asks it, and reads nothing when the answer is not "on".
+* Without `stamps` no trace is trusted, and every pair is counted under `no_witness`.
+* `AlertThresholds.max_exact_turns` bounds the work a stored document can ask for, 5000 turns by default.
+
+The whole contract is in [`TURN_AUDIT.md`](TURN_AUDIT.md).
+
+## Alerts
+
+Build one `Alerts` at the start and hand it to the code that detects a condition. Callers use
+`raise_if_wired(alerts, kind, tenant_id=…, detail=…)`, which tolerates `None` and never raises.
+
+```python
+texts = AlertTexts(CONDITIONS, deployment_id=PLATFORM_ID)
+pager = build_transport(
+    lambda: configured_transport(texts, token=settings.token, chat_id=settings.chat,
+                                 client_factory=http_client, cooldown_s=1800, timeout_s=2.5,
+                                 digest=digest),
+    armed=lambda: settings.pager_on)
+alerts = Alerts(CONDITIONS, deployment_id=PLATFORM_ID, cooldown_s=1800,
+                sinks=[LoggingAlertSink(CONDITIONS, digest=digest), AuditAlertSink(audit, actor="app")],
+                delivery=pager, armed=lambda: settings.pager_on,
+                operator_delivery=TenantOperatorDelivery(
+                    texts, directory, send=send_to_operator, platform_tenant=lambda: PLATFORM_TENANT))
+```
+
+* Read the token from your own secret store and pass it once. Do not log the client's requests through a
+  logger outside `alerts.redaction.CLIENT_LOGGERS` without `install_token_redaction`.
+* `send_to_operator(tenant, operator, text)` answers `True` when the channel took the message.
+* `detail` keeps the words its condition declares (`Condition.words`) and the numbers they name: `queued=1200`, not
+  `1200`. The rest is one fixed word. Do not turn on `verbatim_detail`. Declare the `words` and the
+  `subjects` of each `Target` too.
+* `tenant_id` is one company, or `alerts.deployment_id`. An empty one is refused, with a line.
+* `within_s` is the most a caller waits, 10 seconds by default. Half of it is the pager's, so its `timeout_s`, which
+  is the whole time of one page, stays below 5: at 2.5, whoever waited for a page that hung has time for another.
+* One page speaks for every company of a condition and reads "one or more companies"; the deployment has its own.
+  Write `AlertFrame.companies` in each language of your `frames`. Each alert a page held is a line,
+  `ops_alert_delivery_held`, with the company as `digest` answers it.
+* `on_undelivered(alert, how_many)` is called when no page of a condition was taken. It and `armed` are plain
+  functions: one declared `async def` is refused when `Alerts` is built.
+* A caller that is cancelled leaves at once and the alert goes on. At shutdown, wait for the work that raises
+  alerts before you close the store and the client they are sent through.
+* Start `run_forever(monitor, every_s=60)` as a task of the process, and watch the process itself from
+  outside it. Each source, read and notice of the monitor has `timeout_s`, 3 seconds by default: give it more
+  than your `deliver_one` needs for a whole send, and let that delivery accept the same key again after a cut.
+* A source that did not answer leaves its targets `unmeasured`. Show that as "not known", never as `ok`.
+
+The whole contract is in [`ALERTS.md`](ALERTS.md).
+
 ## Cardinality rule
 
 `tenant` / `identity` / `session` are **never** Prometheus labels (unbounded → they'd blow up the

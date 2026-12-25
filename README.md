@@ -108,7 +108,45 @@ its database, how it hashes an id) is a parameter.
 | `access_log` | the lines OTHER libraries write (the server's access and WebSocket lines, the HTTP client's, the memory library's): no query value the host did not ask to keep, no outbound path or header, no contact id of the memory library. The table of secret path segments is the host's |
 | `prompt_capture` | one redacted section of the voice's prompt around a FLAGGED turn, with its neighbour, its expiry and the loop that enforces it. Never in a log. Read [`docs/PROMPT_CAPTURE.md`](docs/PROMPT_CAPTURE.md) before turning it on |
 
-Wiring `events` and `access_log` is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#the-log-events-and-access_log).
+Wiring `events` and `access_log` is in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#the-log-events-and-access_log),
+and so is wiring [`turn_audit`](docs/HOST_INTEGRATION.md#the-turn-audit) and [`alerts`](docs/HOST_INTEGRATION.md#alerts).
+
+An alert, said once and about somebody:
+
+```python
+import asyncio
+from cogno_observability.alerts import Alerts, Condition, LoggingAlertSink
+
+CONDITIONS = {"queue_stuck": Condition(
+    "queue_stuck", what={"en": "The queue stopped moving."}, who_acts={"en": "Restart the worker."},
+    detected_at=("worker:watch",), words=("waiting",))}
+alerts = Alerts(CONDITIONS, deployment_id="platform", cooldown_s=1800,
+                sinks=[LoggingAlertSink(CONDITIONS)])
+
+async def main():
+    assert await alerts.raise_alert("queue_stuck", tenant_id="platform", detail="waiting=12") is True
+    assert await alerts.raise_alert("queue_stuck", tenant_id="platform") is False   # said already
+    assert await alerts.raise_alert("queue_stuck", tenant_id="") is False           # about nobody
+
+asyncio.run(main())
+```
+
+How a recorded turn ended:
+
+```python
+from cogno_observability.turn_audit import Outcomes, SatisfactionRule, TraceMarks
+
+def by_day(*, reactions, answers, valences):
+    return ("reaction", reactions[-1]) if reactions else ("", None)
+
+outcomes = Outcomes(
+    TraceMarks(stall_nets=("loop_cap",), stall_grounding=(), net_sources=(), valence={"NEGATIVE": -0.8},
+               negative_at_most=-0.7, min_contact_days=10, min_turns=30),
+    SatisfactionRule(by_day, "reaction", "question", "model"))
+
+assert outcomes.turn_outcome({"guards": {"committed": True}}) == "resolved_write"
+assert outcomes.turn_outcome(None) == "undetermined"
+```
 
 ## Multi-worker
 
