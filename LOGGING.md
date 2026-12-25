@@ -35,20 +35,24 @@ para o log — não duplicar (o log é para eventos de plumbing, não para telem
 | `cogno_observability.instrument` | `http_instrument_skipped` (sem o extra `[http]`) | WARNING |
 | `cogno_observability.instrument` | `multiproc_dir_missing` | WARNING |
 
-## The host's side: what `events` and `access_log` write
+## The host's side: what `events`, `access_log` and `prompt_capture` write
 
-These modules are the pieces a host uses to configure its own log, so they do what rules 1 and 3
+The first two are the pieces a host uses to configure its own log, so they do what rules 1 and 3
 forbid the rest of the package: `configure_logging` attaches a handler, and `LoggingMetricsSink`
-writes one line per turn. Both happen only when the host calls them.
+writes one line per turn. `prompt_capture` runs a loop of its own, and nobody upstream would see it
+fail, so it writes its own ERROR. All of it happens only when the host calls it.
 
 | Logger | Event | Level |
 |---|---|---|
 | `cogno_observability.events` (or the logger the host passes) | `turn`: codes, counts, cost and times of one turn; the session as `session_sha=` | INFO |
+| `cogno_observability.prompt_capture` | `prompt_capture_sweep_started`: the interval and the retention, once | INFO |
+| `cogno_observability.prompt_capture` | `prompt_capture_swept`: rows changed, only when there were any | INFO |
+| `cogno_observability.prompt_capture` | `prompt_capture_sweep_failed`: the error's CLASS and the consecutive count | WARNING, ERROR from the third in a row |
 
 `access_log` writes no line of its own. It rewrites lines other libraries wrote, and two of them may
 read a fixed text when they cannot be rewritten: `HTTP client line [redacted]` and `memory library
 line [redacted]`.
 
 **No line these modules write or rewrite carries text somebody else wrote.** Not a message, a prompt,
-a header or a masked query value; an identifier goes as a digest. `tests/test_access_log.py` and
-`tests/test_events.py` measure it on the records themselves.
+a header or a masked query value; an identifier goes as a digest. `tests/test_access_log.py`,
+`tests/test_events.py` and `tests/test_prompt_capture.py` measure it on the records themselves.

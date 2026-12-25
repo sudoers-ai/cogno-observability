@@ -34,6 +34,9 @@ product as a parameter:
   the sinks that need no backend, and :func:`configure_logging` with the request context.
 * :mod:`cogno_observability.access_log` — the lines OTHER libraries write (the server's access line,
   the HTTP client's, the memory library's) with every credential and contact id out of them.
+* :mod:`cogno_observability.prompt_capture` — one redacted section of the voice's prompt around a
+  flagged turn, its expiry and the loop that enforces it. Not re-exported: a host imports it on
+  purpose (``docs/PROMPT_CAPTURE.md`` says what stays in a captured section).
 """
 
 from cogno_observability.access_log import SecretRoute, install_access_log_redaction
