@@ -26,6 +26,43 @@
   flagged turn, with the previous one of the same session and the same owner, its expiry, and the
   loop that enforces it (`docs/PROMPT_CAPTURE.md`). The owner is a required argument, and an empty one
   keeps nothing. No line of the module carries the section or an exception's message.
+- **`cogno_observability.turn_audit`** — how a recorded turn ended, in ten classes, and whether a day is
+  unlike the days before it (`docs/TURN_AUDIT.md`).
+  - `Outcomes` reads one trace and names its end; `indicators` and `report` give the rates by contact and
+    day, each with its denominator, and `None` below the floor.
+  - `AlertRule` compares a day with its baseline by an exact test, with a reason whenever it declines. The
+    work of the test is bounded, 5000 turns a day by default.
+  - `PairCheck` admits a trace only when it is the turn's own; without the witness it admits none.
+  - The words, the numbers and the tables are parameters. It opens no connection, and it does not read
+    one that is not read-only.
+- **`cogno_observability.alerts`** — a condition said out loud, once, to somebody who can act on it
+  (`docs/ALERTS.md`).
+  - `Alerts` writes an alert in every sink and offers it to a pager and to the operator a company named, at
+    most once per condition, company and wait. It never raises, and it holds the caller for at most
+    `within_s`: a destination that hangs or breaks neither delays nor silences another. A caller that is
+    cancelled leaves at once, and the alert is still written and told.
+  - The evidence of an alert is the words its condition declares and the whole numbers they name. Anything
+    else, a telephone number and a code included, is one fixed word in the log, in the audit trail and in
+    the notice, and so is a value that is neither text nor a number, whatever it raises when it is read.
+    `verbatim_detail=True` keeps the caller's text, is dangerous, and is off.
+  - An alert is about one company, or about the deployment under the id the host reserved for it: an empty
+    id is refused. One about the deployment goes to the platform's operator only, unless
+    `broadcast_deployment_alerts=True`. When nobody is named, a line says so. The conditions nobody declared
+    read the same, so an operator is told them once.
+  - `TelegramAlertDelivery` carries an alert to a chat, one page per condition and wait, however many
+    companies raise it at the same moment: while one is on its way the others wait, and when it was not
+    taken the next is sent. The companies share a page, which reads "one or more companies"
+    (`AlertFrame.companies`), and the deployment has its own. Each alert a page held is a line,
+    `ops_alert_delivery_held`, with the count and the company as the host's `digest`. `on_undelivered` is
+    called once, with how many, when none was, and never for one that was held. The HTTP clients' own lines
+    lose the bot token, whole or cut, and a line that cannot be rewritten is replaced.
+  - A hook that raises is a line, `ops_alert_hook_failed`. One declared `async def` would never run, so
+    `Alerts` refuses it when it is built, and an `armed` that is one too (`TypeError`).
+  - `AvailabilityMonitor` turns readings into incidents, each told once with its recovery, over rows the
+    host stores: a restart adopts what is open. Every source, read and notice has its own time, and what a
+    source that did not answer speaks for is `unmeasured`, never the last thing it said.
+  - The texts, the recipients and the switches are parameters; it reads no environment variable, and it
+    deletes no row: the retention is the host's.
 
 ### Changed
 
