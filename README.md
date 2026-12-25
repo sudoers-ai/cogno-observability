@@ -92,6 +92,16 @@ Langfuse, Phoenix, Grafana Tempo or any OTLP backend can read them.
 The attribute table, the fields the host carries today and the ones its wiring adds, and the
 limits are in [`docs/HOST_INTEGRATION.md`](docs/HOST_INTEGRATION.md#traces-oteltracesink-opentelemetry-genai-conventions).
 
+## What else the library owns
+
+The sinks above read a turn from outside. These pieces are the operator-facing machinery a host used
+to carry itself. Each one is free of the host: what belongs to a product (its routes, its phrases,
+its database, how it hashes an id) is a parameter.
+
+| Module | What it is |
+|---|---|
+| `turn_graph` | a recorded turn checked against itself: the calls its decisions oblige against the calls its cost shows ([`docs/TURN_GRAPH.md`](docs/TURN_GRAPH.md)) |
+
 ## Multi-worker
 
 Each uvicorn/gunicorn worker has its own registry. Set `PROMETHEUS_MULTIPROC_DIR` to a shared
