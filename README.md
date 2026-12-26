@@ -102,7 +102,7 @@ its database, how it hashes an id) is a parameter.
 |---|---|
 | `turn_graph` | a recorded turn checked against itself: the calls its decisions oblige against the calls its cost shows ([`docs/TURN_GRAPH.md`](docs/TURN_GRAPH.md)) |
 | `turn_audit` | how each recorded turn ended, the rates by contact and day, and an exact rule for a day unlike the ones before it ([`docs/TURN_AUDIT.md`](docs/TURN_AUDIT.md)) |
-| `alerts` | a condition said out loud, once, to somebody who can act on it: the latch, a carrier whose token never reaches a log, the operator each company named, and a monitor of the process itself, in which nothing that hangs can stop the watch ([`docs/ALERTS.md`](docs/ALERTS.md)) |
+| `alerts` | a condition said out loud, once, to somebody who can act on it: the latch, the remedy of the reason that fired, a carrier whose token never reaches a log, the operator each company named, and a monitor of the process itself, in which nothing that hangs can stop the watch ([`docs/ALERTS.md`](docs/ALERTS.md)) |
 | `audit` | the audit trail: the event, the store port (`AuditStore`), an in-memory store, and `detail_without` for a reader that must not repeat some fields. The verbs a product audits stay with it |
 | `events` | the `TurnEvent` the sinks read, the `MetricsSink` seam with the sinks that need no backend (null, one log line, fan-out), and `configure_logging`: one stamped, timed line format for every process |
 | `access_log` | the lines OTHER libraries write (the server's access and WebSocket lines, the HTTP client's, the memory library's): no query value the host did not ask to keep, no outbound path or header, no contact id of the memory library. The table of secret path segments is the host's |

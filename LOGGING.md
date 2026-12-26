@@ -82,7 +82,8 @@ An alert that could not be delivered is a line, never an exception. A line carri
 reason, the CLASS of an error, an HTTP status, a number, or a name of the host's own code (a source, a hook,
 the class of a transport). A kind, a target or a subject nobody declared goes as a digest of its name.
 
-`ops_alert` carries two things more: the remedy, which is the host's own text (`who_acts`), and the evidence,
+`ops_alert` carries two things more: the remedy, which is the host's own text (`who_acts`, or the one of each
+reason the evidence names, `by_reason`), and the evidence,
 which is declared words and the numbers they name. **With `verbatim_detail=True` the evidence is whatever the caller
 wrote**: that option is dangerous, and off.
 
@@ -94,6 +95,7 @@ exception, a chat, an address or a token.
 |---|---|---|
 | `cogno_observability.alerts.conditions` (or the logger the host passes) | `ops_alert`: the kind, the evidence and the remedy | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_undeclared`: no table declares the kind; it was raised all the same | WARNING |
+| `cogno_observability.alerts.conditions` | `ops_alert_reason_unknown`: the condition has a remedy for each reason, and this alert named none (`reason=missing`) or one that has no remedy (`reason=undeclared`); one per alert raised | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_unheard`: raised with no sink and no delivery wired | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_refused`: the alert named no company and not the deployment; nothing was written or sent | WARNING |
 | `cogno_observability.alerts.conditions` | `ops_alert_sink_failed` / `ops_alert_failed` / `ops_alert_seam_failed`: a sink raised or did not answer in its time, the emission point raised or the event loop ended before the alert was told (`CancelledError`), or the caller's alerter raised | WARNING |
