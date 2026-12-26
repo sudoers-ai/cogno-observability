@@ -76,11 +76,13 @@
   not format was printed whole to stderr by `logging`. It is now a fixed text, `access line [redacted]`
   (`ACCESS_LINE_UNREADABLE`), and so are such lines of the HTTP client and of the memory library, under their
   own fixed texts. A fixed line has nothing of the original: no argument, exception, stack or value
-  of an extra (a number reads 0). An access line keeps its status, after the fixed text. An argument that is not text is masked as the line would write it.
+  of an extra (a number reads 0). An access line keeps its status, after the fixed text. An argument that is
+  not text is masked as the line would write it.
 - **A failure of the HTTP client is written as the class of its exception.** The text of one quotes the
   header or the URL it is about, and an `Authorization` that could not be written reached the log whole. The
   message, the traceback and the quoted header are gone from the lines of its loggers, and from
-  `redact_http_client`; the event and the class stay.
+  `redact_http_client`; the event and the class stay. A line that only speaks of a refused header is cut
+  there too, such as a response whose reason is `Invalid Header`.
 - **The user and the password of a SOCKS proxy are not written.** `httpcore` prints them at DEBUG before the
   handshake. The target of a request with no host before it, as `urllib3` writes it, reads `/[redacted]`.
 - **A line is rewritten in one pass.** A row with a `query` tried the whole target again from each repetition
