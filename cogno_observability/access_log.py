@@ -6,8 +6,9 @@ value that must not reach a log, the one store a deletion request does not reach
 * **the server's access line**: one per request and one per WebSocket, with the PATH and the QUERY
   STRING (:class:`AccessLogRedaction`: every query value is masked unless the host names it as one to
   keep, and the path segments the host's own table of :class:`SecretRoute` names);
-* **the HTTP client's line**: one per outbound request, with the whole URL, and at DEBUG the
-  response headers (:class:`HttpClientRedaction`);
+* **the HTTP client's line**: one per outbound request, with the whole URL, at DEBUG the response
+  headers, and when a request fails the exception, whose text quotes the header or the URL it is about
+  (:class:`HttpClientRedaction`);
 * **the memory library's line**: a ``scope=`` (which holds the contact's id) or a ``label=`` (which
   may be a person's name) (:class:`MemoryLibraryRedaction`).
 
@@ -30,6 +31,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, Tuple, Union
 from urllib.parse import unquote_plus
+
+from cogno_observability.exc_log import error_class
 
 __all__ = ["ACCESS_LINE_UNREADABLE", "ACCESS_LOGGER", "Digest", "HTTP_CLIENT_LINE_UNREADABLE",
            "HTTP_CLIENT_LOGGERS", "MEMORY_LIBRARY_LINE_UNREADABLE", "MEMORY_LIBRARY_LOGGERS",
@@ -58,9 +61,7 @@ def _each_arg(args: Any, clean: "Callable[[object], object]") -> Any:
 
 def _clean_arg(value: object, redact: "Callable[[str], str]") -> object:
     """``value`` as a line would write it, redacted, when that changes it, and ``value`` itself when it
-    does not. A number stays a number, for ``%d``."""
-    if isinstance(value, (int, float)):
-        return value
+    does not: nothing in a number is masked, so it stays a number, for ``%d``."""
     rendered = str(value)
     cleaned = redact(rendered)
     return cleaned if cleaned != rendered else value
@@ -321,9 +322,10 @@ def ensure_access_log_redaction(loggers: Iterable[str] = SERVER_LOGGERS) -> None
 # redaction does not depend on the level: the line keeps the method, the scheme and host, the
 # version and the status, and the path and query read ``/[redacted]``. ``httpcore`` (DEBUG only)
 # never prints the request URL, but its ``receive_response_headers`` line prints the response
-# HEADERS, and a ``Location`` carries a URL; the header list reads ``[headers]``. httpcore logs on
-# one child logger per module, and a logger filter applies only to records logged ON that logger, so
-# each child is named.
+# HEADERS, and a ``Location`` carries a URL; the header list reads ``[headers]``. Its ``.failed`` line
+# prints the exception, and the exception of a header that could not be written quotes the whole value,
+# which may be a key: the line keeps the exception's CLASS. httpcore logs on one child logger per
+# module, and a logger filter applies only to records logged ON that logger, so each child is named.
 
 #: The loggers of the HTTP client (``httpx`` and the ``httpcore`` modules under it).
 HTTP_CLIENT_LOGGERS: Tuple[str, ...] = (
@@ -340,17 +342,49 @@ HTTP_CLIENT_LINE_UNREADABLE = "HTTP client line [redacted]"
 _URL_TAIL = re.compile(r"(?i)\b((?:https?|wss?)://)(?:[^\s/?#]*@)?([^\s/?#]+)([/?#]\S*)?")
 #: httpcore's rendering of a header list: ``[(b'name', b'value'), …]``.
 _HEADER_LIST = re.compile(r"\[\(b['\"].*\)\]")
+#: What stands for an exception among the args until the line is written: its class, between two marks.
+_RAISED_MARK = "\0raised:"
+_RAISED = re.compile(_RAISED_MARK + r"(?:([^\0]*)\0)?.*", re.DOTALL)
+#: An exception written into the text, ``<Class>(<its arguments>)`` or ``<Class>: <its message>``: known by
+#: the words httpcore and urllib3 put before it, or by its name. Its text has no end that can be told, so
+#: the line ends with the class.
+_EXCEPTION_TEXT = re.compile(r"(\bexception=[\w.]+|\bconnection broken by '[\w.]+"
+                             r"|Error|Exception(?:Group)?|[a-z]Timeout)(?:\(|: ).*", re.DOTALL)
+#: A sentence that quotes a header the client refused, or the target it gave up on, to the end of the line.
+_QUOTED = re.compile(r"\b((?:illegal|invalid|refused)\b[^\n]{0,80}?\bheaders?\b(?:\s+(?:name|value|line)\b)?"
+                     r"|header part\b|exceeded with url\b)[\s:]*[^\s:].*", re.DOTALL | re.IGNORECASE)
 
 
 def _strip_url(m: "re.Match[str]") -> str:
     return m.group(1) + m.group(2) + ("/[redacted]" if m.group(3) else "")
 
 
+def _without_quotes(text: str) -> str:
+    """The text without what an exception says and without a header or a target the client quotes."""
+    text = _EXCEPTION_TEXT.sub(r"\1", _RAISED.sub(r"\1", text))
+    return _QUOTED.sub(r"\1 [redacted]", text)
+
+
 def redact_http_client(text: str) -> str:
-    """The text with every URL cut to its scheme and host, and every httpcore header list
-    replaced by ``[headers]``. Pure; text without either comes back unchanged. The header list goes
+    """The text with every URL cut to its scheme and host, every httpcore header list replaced by
+    ``[headers]``, an exception by its class, and a header the client refused by ``[redacted]``. The line
+    ends at the last two. Pure; text with none of them comes back unchanged. The header list goes
     first: a URL inside it would otherwise take the end of the list with it."""
-    return _URL_TAIL.sub(_strip_url, _HEADER_LIST.sub("[headers]", text))
+    return _without_quotes(_URL_TAIL.sub(_strip_url, _HEADER_LIST.sub("[headers]", text)))
+
+
+class _Raised:
+    """An exception as :func:`_without_quotes` finds it in a finished line, under ``%s`` and ``%r``."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self._text = f"{_RAISED_MARK}{error_class(exc)}\0"
+
+    def __repr__(self) -> str:
+        return self._text
+
+
+def _mark_raised(value: object) -> object:
+    return _Raised(value) if isinstance(value, BaseException) else value
 
 
 class HttpClientRedaction(logging.Filter):
@@ -360,16 +394,31 @@ class HttpClientRedaction(logging.Filter):
     replaced only when its rendering changes, so a number stays a number for ``%d``. Never drops a
     record and never raises.
 
+    **An exception is its CLASS**, in the text, among the args or as ``exc_info`` (written
+    ``exception=<Class>``, with no traceback: it ends with the message). A line that carries one, or a
+    header the client refused, is judged as it would be written, because the quote may be in one arg and
+    the words that tell it in another; it becomes one finished message with no args.
+
     **It fails CLOSED.** When the rewrite raises (an arg whose ``str()`` raises) or its result does not
     format, the record keeps a FIXED message and no args: passing the original args on would let the
     handler's ``handleError`` print them (and the URL in them) to stderr when it, too, fails to format."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            if isinstance(record.msg, str):
-                record.msg = redact_http_client(record.msg)
+            raised = record.exc_info[1] if record.exc_info else None
+            record.exc_info = record.exc_text = None
+            record.msg = _mark_raised(record.msg)
             if record.args:
-                record.args = _each_arg(record.args, lambda a: _clean_arg(a, redact_http_client))
+                record.args = _each_arg(record.args, _mark_raised)
+            said = record.getMessage()
+            if _without_quotes(said) != said:
+                record.msg, record.args = redact_http_client(said), ()
+            else:
+                record.msg = _clean_arg(record.msg, redact_http_client)
+                if record.args:
+                    record.args = _each_arg(record.args, lambda a: _clean_arg(a, redact_http_client))
+            if raised is not None:
+                record.msg = f"{record.msg} exception={error_class(raised)}"
             record.getMessage()
         except Exception:  # noqa: BLE001 — a redactor must never cost the process its log
             _fail_closed(record, HTTP_CLIENT_LINE_UNREADABLE)

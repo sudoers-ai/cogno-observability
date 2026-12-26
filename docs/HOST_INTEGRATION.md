@@ -267,8 +267,12 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
   `uvicorn.run` replaces a logger's handlers and keeps its filters, so install the access one when
   the app is built. A filter applies only to records logged ON its logger: if your version of
   `cogno_engram` logs on a logger that `MEMORY_LIBRARY_LOGGERS` does not name, pass your own list.
-- **An exception's text is not covered.** `exc_info=True` prints the message of whatever was raised.
-  Write its class instead (`cogno_observability.error_class`).
+- **An exception's text is covered on the HTTP client's loggers only.** There a failure keeps the class of
+  the exception, and neither its message nor its traceback. On any other logger, `exc_info=True` prints the
+  message of whatever was raised: write its class instead (`cogno_observability.error_class`).
+- **`urllib3` is not among the default loggers of the HTTP client.** `install_http_client_redaction` takes
+  their names, and then a failure loses the exception's text and the target. Its DEBUG lines write the
+  target of a request as a path of its own, with no host before it, and that is not cut.
 
 ## The turn audit
 

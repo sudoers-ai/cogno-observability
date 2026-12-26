@@ -56,7 +56,8 @@ every query value the host did not name in `keep_query`, and the path segments i
 one that cannot be rewritten, or that would not format, reads a fixed text with nothing of the original:
 `access line [redacted]`, `HTTP client line [redacted]` or `memory library line [redacted]`. Count those
 to know how often it happens. Through uvicorn's own access formatter the first one reads
-`[redacted] - "[redacted] [redacted] HTTP/[redacted]"` and the status.
+`[redacted] - "[redacted] [redacted] HTTP/[redacted]"` and the status. A failure of the HTTP client keeps
+the class of the exception and nothing of its text.
 
 **No line these modules write carries text somebody else wrote.** Not a message, a prompt, a header or
 an exception's message; an identifier goes as a digest. A rewritten line keeps what the host asked to

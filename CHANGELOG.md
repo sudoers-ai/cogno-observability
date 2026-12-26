@@ -77,6 +77,10 @@
   (`ACCESS_LINE_UNREADABLE`), and so are such lines of the HTTP client and of the memory library, under their
   own fixed texts. A fixed line has nothing of the original: no argument, exception, stack or text of an
   extra. An argument that is not text is masked as the line would write it.
+- **A failure of the HTTP client is written as the class of its exception.** The text of one quotes the
+  header or the URL it is about, and an `Authorization` that could not be written reached the log whole. The
+  message, the traceback and the quoted header are gone from the lines of its loggers, and from
+  `redact_http_client`; the event and the class stay.
 
 ## 0.1.2 — 2026-12-10
 

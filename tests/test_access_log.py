@@ -291,6 +291,107 @@ def test_no_header_value_reaches_a_record(bare, caplog):
             assert secret not in _everything(record), record.getMessage()
 
 
+# ── a failure of the client: the event and the class, never the text ─────────────────────────
+
+def test_a_header_the_client_refused_does_not_reach_a_record(bare, caplog):
+    """The real httpcore over loopback: a value that cannot be written fails the request, and its
+    ``.failed`` line quotes it."""
+    for name in HTTP_CLIENT_LOGGERS:
+        caplog.set_level(logging.DEBUG, logger=name)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get() -> "list[logging.LogRecord]":
+        caplog.clear()
+        with httpx.Client(trust_env=False) as client, pytest.raises(httpx.LocalProtocolError):
+            client.get(f"http://127.0.0.1:{server.server_address[1]}/",
+                       headers={"Authorization": f"Bearer {KEY}\n"})
+        return [r for r in caplog.records if r.name in HTTP_CLIENT_LOGGERS]
+    try:
+        assert KEY in "\n".join(_everything(r) for r in get())
+        install_http_client_redaction()
+        records = get()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "send_request_headers.failed exception=LocalProtocolError" in [r.getMessage() for r in records]
+    assert not [r for r in records if KEY in _everything(r)]
+
+
+@pytest.mark.parametrize("text,expected", [
+    # httpcore's `.failed` line, whatever the class is called
+    (f"x.failed exception=LocalProtocolError(LocalProtocolError(\"Illegal header value b'{KEY}'\"))",
+     "x.failed exception=LocalProtocolError"),
+    (f"x.failed exception=pkg.Odd('a {KEY}\n b {TOKEN}')", "x.failed exception=pkg.Odd"),
+    # urllib3's, with a target that has no host
+    (f"Retrying (Retry(total=2)) after connection broken by 'Odd('{KEY}')': /v1/{TOKEN}",
+     "Retrying (Retry(total=2)) after connection broken by 'Odd"),
+    (f"Max retries exceeded with url: /v1/{KEY}?a={TOKEN} (Caused by x)",
+     "Max retries exceeded with url [redacted]"),
+    # a class known by its name, as an argument list and as a message
+    (f"gave up: ReadTimeout('{KEY}') {TOKEN}", "gave up: ReadTimeout"),
+    (f"gave up: ConnectError: {KEY}\n{TOKEN}", "gave up: ConnectError"),
+    (f"gave up: OddException: {KEY}", "gave up: OddException"),
+    (f"gave up: ExceptionGroup('{KEY}', [])", "gave up: ExceptionGroup"),
+    # the sentence of the refusal by itself
+    (f"Illegal header value b'Bearer {KEY}\\n'", "Illegal header value [redacted]"),
+    (f"illegal header line: bytearray(b'{KEY}')", "illegal header line [redacted]"),
+    (f"Invalid leading whitespace or return character(s) in header value: '{KEY}\n{TOKEN}'",
+     "Invalid leading whitespace or return character(s) in header value [redacted]"),
+    (f"refused header 'X-Key: {KEY}'", "refused header [redacted]"),
+    (f"Header part ({KEY!r}) from ('X-Key', {KEY!r}) must be of type str", "Header part [redacted]"),
+    # a header list that names an error is still a header list
+    (f"return_value=(302, [(b'X-A', b'{KEY} OddError: x'), (b'X-B', b'y')])",
+     "return_value=(302, [headers])"),
+    # and what reads as before
+    ("connect_tcp.failed exception=", "connect_tcp.failed exception="),
+    ("Error 5, Timeout(5), an Exception", "Error 5, Timeout(5), an Exception"),
+    ("an illegal header", "an illegal header"), ("valid header value b'x'", "valid header value b'x'"),
+])
+def test_what_a_failure_says_is_its_event_and_its_class(text, expected):
+    assert redact_http_client(text) == expected
+    assert redact_http_client(expected) == expected
+
+
+class _Odd(Exception):
+    """A class whose name says nothing."""
+
+
+@pytest.mark.parametrize("msg,args,expected", [
+    ("Retrying (%r) after connection broken by '%r': %s", ("Retry", _Odd(KEY), f"/v1/{TOKEN}"),
+     "Retrying ('Retry') after connection broken by '_Odd"),
+    ("Failed to parse headers (url=%s): %s", (_URL, _Odd(KEY)),
+     "Failed to parse headers (url=https://files.example.org/[redacted] _Odd"),
+    ("%(n)d failed: %(error)s", ({"n": 3, "error": _Odd(KEY)},), "3 failed: _Odd"),
+    ("%.12s and %s", (_Odd(KEY), f"\n{TOKEN}"), ""),                           # a class cut short is no class
+    (_Odd(KEY), None, "_Odd"),
+    ("Illegal header value %r", (KEY,), "Illegal header value [redacted]"),     # the quote is the arg
+    ("%s header %s", ("refused", KEY), "refused header [redacted]"),
+])
+def test_a_failure_among_the_args_is_its_class_too(msg, args, expected):
+    record = _record(msg, args)
+    assert KEY in _everything(record)
+    assert HttpClientRedaction().filter(record) is True
+    assert (record.getMessage(), record.args) == (expected, ())
+    assert KEY not in _everything(record) and TOKEN not in _everything(record)
+
+
+def test_an_exception_no_placeholder_writes_is_its_class_in_the_args():
+    record = _record("%(n)d failed", ({"n": 3, "error": _Odd(KEY)},))
+    assert HttpClientRedaction().filter(record) and record.args == {"n": 3, "error": "_Odd"}
+
+
+def test_the_traceback_of_a_client_line_is_the_class_of_its_exception():
+    error = _Odd(f"Bearer {KEY}")
+    record = _with(_record("%s gave up", ("pool",)), exc_info=(_Odd, error, None), exc_text=KEY)
+    assert KEY in logging.Formatter().format(logging.makeLogRecord(dict(vars(record))))
+    assert HttpClientRedaction().filter(record) is True
+    assert logging.Formatter().format(record) == "pool gave up exception=_Odd"
+    assert record.args == ("pool",) and KEY not in _everything(record)
+    nothing = _with(_record("gave up", None), exc_info=(None, None, None))      # no exception was active
+    assert HttpClientRedaction().filter(nothing) and logging.Formatter().format(nothing) == "gave up"
+
+
 SCOPE = f"acme:{PERSON}"
 
 
@@ -534,6 +635,12 @@ def test_a_url_in_the_format_string_itself_is_cut():
     record = _record(f"retrying {_URL}", None)
     assert HttpClientRedaction().filter(record) and record.getMessage() == (
         "retrying https://files.example.org/[redacted]")
+
+
+def test_a_url_that_holds_a_placeholder_is_not_left_with_an_arg_too_many():
+    record = _record("retrying https://files.example.org/v1/%s", (KEY,))
+    assert HttpClientRedaction().filter(record) is True
+    assert (record.getMessage(), record.args) == (HTTP_CLIENT_LINE_UNREADABLE, ())
 
 
 class _Unprintable:
