@@ -9,6 +9,7 @@ values are invented.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import logging
 import pathlib
@@ -595,11 +596,12 @@ def test_a_value_that_is_not_text_is_masked_as_the_line_would_write_it():
 def test_the_fixed_line_has_no_exception_no_stack_and_no_extra_of_the_original(redaction, line):
     error = ValueError(KEY)
     record = _with(_record("scope=%s %s", (KEY,)), exc_info=(ValueError, error, None), exc_text=KEY,
-                   stack_info=KEY, color_message=f"{KEY} %s", held=7)
+                   stack_info=KEY, color_message=f"{KEY} %s", held=7,
+                   phone=4155550100.0, flag=True, lazy=_Lazy())
     assert redaction.filter(record) is True and KEY not in _everything(record)
     # the names stay: the format of a handler may ask for them
-    said = logging.Formatter("%(message)s|%(color_message)s|%(held)d").format(record)
-    assert said == f"{line}|[redacted]|7"
+    said = logging.Formatter("%(message)s|%(color_message)s|%(held)d|%(phone)d|%(flag)d|%(lazy)s").format(record)
+    assert said == f"{line}|[redacted]|0|0|0|[redacted]"
 
 
 @pytest.mark.parametrize("status,shown", [(404, "404 Not Found"), (4155550100, "0 "), (_Rendered(KEY), "0 "),
@@ -615,6 +617,24 @@ def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch
     formatter = pytest.importorskip("uvicorn.logging").AccessFormatter(
         '%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
     assert formatter.format(record) == f'[redacted] - "[redacted] [redacted] HTTP/[redacted]" {shown}'
+
+
+def test_the_fixed_line_keeps_nothing_a_record_factory_or_an_earlier_handler_put_there(monkeypatch):
+    """The factory is there BEFORE the module is read, as in a host that sets its log up first."""
+    before = logging.getLogRecordFactory()
+
+    def factory(*args, **kwargs):
+        record = before(*args, **kwargs)
+        record.request_path = f"/hook/{KEY}"
+        return record
+    monkeypatch.setattr(logging, "_logRecordFactory", factory)
+    fresh = importlib.util.module_from_spec(importlib.util.find_spec(AL.__name__))
+    monkeypatch.setitem(sys.modules, AL.__name__, fresh)
+    fresh.__spec__.loader.exec_module(fresh)
+    record = factory(ACCESS_LOGGER, logging.INFO, __file__, 1, "%s %s", ("one",), None)
+    record.message = f"/hook/{KEY}"
+    assert fresh.AccessLogRedaction().filter(record) is True
+    assert record.request_path == "[redacted]" and KEY not in _everything(record)
 
 
 def _growth(rewrite, piece: str, head: str = "") -> float:

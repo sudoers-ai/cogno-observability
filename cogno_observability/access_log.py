@@ -67,18 +67,19 @@ def _clean_arg(value: object, redact: "Callable[[str], str]") -> object:
     return cleaned if cleaned != rendered else value
 
 
-#: The attributes every record has. Any other was put there by ``extra=`` or by a record factory.
-_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+#: The attributes every record has, read off the class: ``makeLogRecord`` asks the record factory, whose own
+#: fields are extras. A ``message`` an earlier handler wrote is not one of them.
+_RECORD_FIELDS = frozenset(vars(logging.LogRecord("", 0, "", 0, "", (), None)))
 
 
 def _fail_closed(record: logging.LogRecord, line: str, args: "tuple[object, ...]" = ()) -> None:
     """The record as ``line`` and nothing of what it said: not its args, its exception or its stack. An
-    extra keeps its name, which a handler's format may ask for, and loses its value."""
+    extra keeps its name, which a handler's format may ask for, and loses its value (a number reads 0)."""
     record.msg, record.args = line, args
     record.exc_info = record.exc_text = record.stack_info = None
-    for name in [n for n in vars(record) if n not in _RECORD_FIELDS]:
-        if not isinstance(getattr(record, name), (int, float)):
-            setattr(record, name, "[redacted]")
+    for name, value in list(vars(record).items()):
+        if name not in _RECORD_FIELDS:              # `type`: an `isinstance` asks a lazy object for its class
+            setattr(record, name, 0 if type(value) in (int, float, bool) else "[redacted]")
 
 
 # ── the SERVER's access line ─────────────────────────────────────────────────────────────────
