@@ -172,10 +172,10 @@ class Condition:
 
     def remedies_in(self, language: str, detail: str = "") -> "List[str]":
         """What to do, for an alert with this evidence: the text of each reason that ``detail`` names and
-        ``by_reason`` declares, or ``who_acts``. Never empty, and nothing of ``detail`` is in it."""
-        return ([str(pick(self.by_reason[reason], language, self.default_language))
-                 for reason in _reasons_of(detail) if reason in self.by_reason]
-                or [self.who_acts_in(language)])
+        ``by_reason`` declares, each once, or ``who_acts``. Never empty, and nothing of ``detail`` is in it."""
+        told = dict.fromkeys(str(pick(self.by_reason[reason], language, self.default_language))
+                             for reason in _reasons_of(detail) if reason in self.by_reason)
+        return list(told) or [self.who_acts_in(language)]
 
     def unknown_reason(self, detail: str = "") -> str:
         """Why an alert with this evidence lacks a remedy of its own: ``missing`` when it names no reason,
@@ -198,7 +198,7 @@ def _remedies(by_reason: Any) -> "Mapping[str, Mapping[str, str]]":
 
 def _reasons_of(detail: Any) -> "List[str]":
     """The reasons an evidence names. Total."""
-    found = _REASONS.search(detail) if isinstance(detail, str) else None
+    found = _REASONS.search(detail) if issubclass(type(detail), str) else None
     return [reason for reason in found[1].split(",") if reason] if found else []
 
 
@@ -434,9 +434,9 @@ class Alerts:
         ``tenant_id`` is required: an alert is about one company or about the deployment, and the caller
         says which. An empty or blank one is REFUSED, with a line: nothing is written or sent under
         nobody's name. ``detail`` keeps the condition's own words and the numbers they name. A reason with no
-        remedy in ``Condition.by_reason`` is said, and the condition's own remedy is told. A kind no table
-        declares is raised all the same, under a digest of its name, and said: losing the signal is the
-        failure this exists to remove."""
+        remedy in ``Condition.by_reason`` is said, and the condition's own remedy is told when none has one. A
+        kind no table declares is raised all the same, under a digest of its name, and said: losing the signal
+        is the failure this exists to remove."""
         try:
             condition = self._conditions.get(kind)
             name, tenant = declared_name(kind, self._conditions), str(tenant_id or "").strip()

@@ -81,6 +81,7 @@ Condition("export_stopped", detected_at=("worker:export",), words=("files",),
 | --- | --- |
 | `error=disk_full files=3` | → Free some space on the disk. |
 | `error=key_expired,disk_full` | → Save a new key. → Free some space on the disk. (a line each) |
+| `error=disk_full,disk_full` | → Free some space on the disk. (once) |
 | `error=other`, `files=3`, or nothing | → Look at the export's settings. |
 | `error=other,disk_full` | → Free some space on the disk. |
 
@@ -88,9 +89,10 @@ Condition("export_stopped", detected_at=("worker:export",), words=("files",),
   host's, and nothing of the evidence is in them.
 * A reason is a declared word, so it need not be repeated in `words`. One that is not written like a word, that
   has no text, or that is called `undeclared` is refused when the condition is built.
-* **An alert whose reason has no remedy still leaves**, with `who_acts`, and is one line that can be counted:
-  `ops_alert_reason_unknown`, with `reason=undeclared`, or `reason=missing` when the evidence named none. One
-  line per alert that `Alerts` raised, and none inside the wait.
+* **An alert with a reason that has no remedy still leaves**, and is one line that can be counted:
+  `ops_alert_reason_unknown`, with `reason=undeclared`, or `reason=missing` when the evidence named none. It
+  tells the remedies of its other reasons, and `who_acts` when none of them has one. One line per alert that
+  `Alerts` raised, and none inside the wait.
 * The evidence has 200 characters at most, and a list of reasons that does not fit goes whole: the alert then
   reads as one that named none. Keep the names short. `AlertTexts.max_chars` cuts the end of a message, so
   leave room for as many remedies as may be told together.

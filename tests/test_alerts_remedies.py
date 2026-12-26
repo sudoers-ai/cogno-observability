@@ -85,9 +85,44 @@ def test_each_reason_that_fired_is_told_with_its_own_remedy_and_in_its_order(n, 
     ("error=TOO_HOT", "undeclared", [GENERIC]), ("error=other,too_hot", "undeclared", ["Open the vent."]),
     ("error=too_hot,other", "undeclared", ["Open the vent."]), ("error=too_hot,", "", ["Open the vent."]),
     ("error=too_hot error=too_thin", "", ["Open the vent."]), (None, "missing", [GENERIC]),
+    ("error=too_hot,too_hot,too_thin,too_hot", "", ["Open the vent.", "Add a coat."]),
+    ("error=trays", "undeclared", [GENERIC]), ("Error=too_hot", "missing", [GENERIC]),
     (7, "missing", [GENERIC]), (b"error=too_hot", "missing", [GENERIC])], ids=repr)
 def test_a_reason_with_no_remedy_falls_to_the_one_of_the_condition(detail, reason, told):
     assert (GLAZE.unknown_reason(detail), GLAZE.remedies_in("en", detail)) == (reason, told)
+
+
+def test_a_reason_that_is_repeated_leaves_room_for_the_remedy_of_the_other():
+    long = "Open the vent of the kiln, wait until the needle is in the green, and close it again by hand."
+    one = glaze(by_reason={"too_hot": {"en": long}, "too_thin": {"en": "Add a coat."}})
+    text = AlertTexts({"glaze_off": one}, deployment_id=BOX, max_chars=900).render(
+        alert("error=" + "too_hot," * 12 + "too_thin"))
+    assert text.split("\n")[2:] == [f"→ {long}", "→ Add a coat."]
+
+
+async def test_the_remedy_of_the_condition_is_not_told_beside_the_one_of_a_known_reason(caplog):
+    client = Client()
+    pager = TelegramAlertDelivery(SPEAKS, token=TOKEN, chat_id="c", client_factory=client, cooldown_s=60, timeout_s=4)
+    alerts = Alerts(TABLE, deployment_id=BOX, cooldown_s=60, armed=lambda: True, delivery=pager,
+                    sinks=[LoggingAlertSink(TABLE)])
+    for about, detail, told in (("t1", "error=other,too_hot", "Open the vent."), (BOX, "error=other", GENERIC)):
+        assert await alerts.raise_alert("glaze_off", tenant_id=about, detail=detail)
+        assert client.given[-1].split("\n")[2:] == [f"→ {told}"]
+        assert [r.getMessage().split(" — ")[1] for r in caplog.records
+                if "event=ops_alert " in r.getMessage()][-1] == told
+    assert said(caplog).count("event=ops_alert_reason_unknown kind=glaze_off reason=undeclared") == 2
+
+
+def test_a_language_the_remedy_has_not_reads_the_default_of_the_condition():
+    one = glaze(default_language="fr", by_reason={"too_hot": {"en": "Open the vent.", "fr": "Ouvrez la trappe."}})
+    assert one.remedies_in("de", "error=too_hot") == ["Ouvrez la trappe."]
+
+
+def test_a_value_that_only_says_it_is_a_text_names_no_reason():
+    class Says:
+        __class__ = str
+
+    assert (GLAZE.unknown_reason(Says()), GLAZE.remedies_in("en", Says())) == ("missing", [GENERIC])
 
 
 def test_nothing_of_the_evidence_is_in_the_message():
