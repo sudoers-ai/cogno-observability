@@ -69,6 +69,25 @@
 - `metrics_record_failed` writes the class of the error (`error_class`), like every other line of the
   package.
 
+### Security
+
+- **A line `access_log` cannot rewrite is no longer emitted.** The server's went on as it was, with the
+  secret in it, when the rewrite raised or its args were neither a tuple nor a mapping, and a line that did
+  not format was printed whole to stderr by `logging`. It is now a fixed text, `access line [redacted]`
+  (`ACCESS_LINE_UNREADABLE`), and so are such lines of the HTTP client and of the memory library, under their
+  own fixed texts. A fixed line has nothing of the original: no argument, exception, stack or value
+  of an extra (a number reads 0). An access line keeps its status, after the fixed text. An argument that is
+  not text is masked as the line would write it.
+- **A failure of the HTTP client is written as the class of its exception.** The text of one quotes the
+  header or the URL it is about, and an `Authorization` that could not be written reached the log whole. The
+  message, the traceback and the quoted header are gone from the lines of its loggers, and from
+  `redact_http_client`; the event and the class stay. A line that only speaks of a refused header is cut
+  there too, such as a response whose reason is `Invalid Header`.
+- **The user and the password of a SOCKS proxy are not written.** `httpcore` prints them at DEBUG before the
+  handshake. The target of a request with no host before it, as `urllib3` writes it, reads `/[redacted]`.
+- **A line is rewritten in one pass.** A row with a `query` tried the whole target again from each repetition
+  of its own route, so one request with a long path held the server while its line was written.
+
 ## 0.1.2 — 2026-12-10
 
 ### Added

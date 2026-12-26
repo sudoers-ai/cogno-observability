@@ -239,7 +239,7 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
 | Line | Written by | What it keeps | What never reaches a record |
 | --- | --- | --- | --- |
 | access and WebSocket | the server (`uvicorn.access`, `uvicorn.error`) | method, status, the path, the query's parameter names, the values you named in `keep_query` | every other query value; the path segments **your table names** |
-| HTTP client | `httpx`, `httpcore` | method, scheme, host, status | the path, the query, the userinfo, the response headers |
+| HTTP client | `httpx`, `httpcore` | method, scheme, host, status; the class of a failure | the path, the query, the userinfo, the response headers, a SOCKS proxy's credential, the text of an exception |
 | memory library | `cogno_engram` | everything else | the scope (its digest instead), a node's label |
 | `event=turn` | `LoggingMetricsSink` | codes, counts, cost, times | the session in clear (its digest instead), the contact's id |
 
@@ -248,6 +248,9 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
   puts yours in its place. `keep_query` names the parameters whose values stay, on every route.
   `mask_query=False` masks only what the rows name, for a host whose table classifies every parameter;
   `configure_logging(access_log=False)` leaves the server's loggers alone.
+- **The rate limiter of `cogno_sync` writes a path on a logger of its own**, one line on every 429, and the
+  default does not cover it. Where its prefix holds a secret route, pass both:
+  `loggers=(*access_log.SERVER_LOGGERS, access_log.RATE_LIMIT_LOGGER)`.
 - **A path segment is masked only by a row of the table**: nothing in a path says which segment is an
   id. Keep a test on your side that reads your own route decorators and fails on a path parameter
   nobody classified.
@@ -267,8 +270,18 @@ sink = LoggingMetricsSink(digest=digest)  # one event=turn line per turn
   `uvicorn.run` replaces a logger's handlers and keeps its filters, so install the access one when
   the app is built. A filter applies only to records logged ON its logger: if your version of
   `cogno_engram` logs on a logger that `MEMORY_LIBRARY_LOGGERS` does not name, pass your own list.
-- **An exception's text is not covered.** `exc_info=True` prints the message of whatever was raised.
-  Write its class instead (`cogno_observability.error_class`).
+- **An exception's text is covered on the HTTP client's loggers only.** There a failure keeps the class of
+  the exception and loses its reason and its traceback, so log what you need of them where you catch it. A
+  sentence about a refused header ends there whoever wrote it: a response whose reason is `Invalid Header`
+  reads `400 Invalid Header [redacted]`. On any other logger, `exc_info=True` prints the
+  message of whatever was raised: write its class instead (`cogno_observability.error_class`).
+- **`urllib3` is not among the default loggers of the HTTP client.** To cover it, pass the ones it writes on
+  to `install_http_client_redaction`: `urllib3.connectionpool`, `urllib3.util.retry`,
+  `urllib3.poolmanager`, `urllib3.connection` and `urllib3.response`. The parent, `urllib3`, covers none of
+  them: a filter applies only to records logged on its own logger.
+- **At DEBUG two more packages write headers, and nothing here covers them**: `hpack`, which HTTP/2 uses, on
+  `hpack.hpack` and `hpack.table`, and `websockets`, on its own loggers or on the server's (above). Keep
+  them above DEBUG in a process that serves real people.
 
 ## The turn audit
 

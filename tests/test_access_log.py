@@ -9,17 +9,23 @@ values are invented.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import logging
 import pathlib
+import sys
 import threading
+import time
+import types
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
 
 from cogno_observability import access_log as AL
-from cogno_observability.access_log import (ACCESS_LOGGER, HTTP_CLIENT_LINE_UNREADABLE,
+from cogno_observability.access_log import (ACCESS_LINE_UNREADABLE, ACCESS_LOGGER,
+                                            HTTP_CLIENT_LINE_UNREADABLE,
                                             HTTP_CLIENT_LOGGERS, MEMORY_LIBRARY_LINE_UNREADABLE,
                                             MEMORY_LIBRARY_LOGGERS, RATE_LIMIT_LOGGER,
                                             SERVER_LOGGERS, WEBSOCKET_LOGGER, AccessLogRedaction,
@@ -37,6 +43,7 @@ TOKEN = "SENTINELtoken55091"
 CODE = "4/SENTINELcode-4471"
 STATE = "SENTINELstate.c3lu"
 VERIFY = "SENTINELverify-9"
+LABEL = "Zorbina Quexada"
 
 ROUTES = (
     SecretRoute("/preview/{token}", path=("token",)),
@@ -289,8 +296,152 @@ def test_no_header_value_reaches_a_record(bare, caplog):
             assert secret not in _everything(record), record.getMessage()
 
 
+# ── a failure of the client: the event and the class, never the text ─────────────────────────
+
+def test_a_header_the_client_refused_does_not_reach_a_record(bare, caplog):
+    """The real httpcore over loopback: a value that cannot be written fails the request, and its
+    ``.failed`` line quotes it."""
+    for name in HTTP_CLIENT_LOGGERS:
+        caplog.set_level(logging.DEBUG, logger=name)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get() -> "list[logging.LogRecord]":
+        caplog.clear()
+        with httpx.Client(trust_env=False) as client, pytest.raises(httpx.LocalProtocolError):
+            client.get(f"http://127.0.0.1:{server.server_address[1]}/",
+                       headers={"Authorization": f"Bearer {KEY}\n"})
+        return [r for r in caplog.records if r.name in HTTP_CLIENT_LOGGERS]
+    try:
+        assert KEY in "\n".join(_everything(r) for r in get())
+        install_http_client_redaction()
+        records = get()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "send_request_headers.failed exception=LocalProtocolError" in [r.getMessage() for r in records]
+    assert not [r for r in records if KEY in _everything(r)]
+
+
+def test_the_credential_of_a_socks_proxy_does_not_reach_a_record(bare, caplog, monkeypatch):
+    """The real ``httpcore`` proxy over loopback, up to the line it writes before the handshake."""
+    for name in ("socksio", "socksio.socks5"):          # an optional package, not used before that line
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    proxies = pytest.importorskip("httpcore._sync.socks_proxy")
+    caplog.set_level(logging.DEBUG, logger="httpcore.socks")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get() -> "list[str]":
+        caplog.clear()
+        with proxies.SOCKSProxy(proxy_url=f"socks5://127.0.0.1:{server.server_address[1]}",
+                                proxy_auth=("user", KEY)) as proxy, pytest.raises(AttributeError):
+            proxy.request("GET", "http://files.example.invalid/")
+        return [_everything(r) for r in caplog.records if "setup_socks5_connection.started" in r.getMessage()]
+    try:
+        assert KEY in "".join(get())
+        install_http_client_redaction()
+        (line,) = get()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert KEY not in line and "auth= [redacted]" in line and "host='files.example.invalid'" in line
+
+
+@pytest.mark.parametrize("text,expected", [
+    # httpcore's `.failed` line, whatever the class is called
+    (f"x.failed exception=LocalProtocolError(LocalProtocolError(\"Illegal header value b'{KEY}'\"))",
+     "x.failed exception=LocalProtocolError"),
+    (f"x.failed exception=pkg.Odd('a {KEY}\n b {TOKEN}')", "x.failed exception=pkg.Odd"),
+    # urllib3's, with a target that has no host
+    (f"Retrying (Retry(total=2)) after connection broken by 'Odd('{KEY}')': /v1/{TOKEN}",
+     "Retrying (Retry(total=2)) after connection broken by 'Odd"),
+    (f"Max retries exceeded with url: /v1/{KEY}?a={TOKEN} (Caused by x)",
+     "Max retries exceeded with url [redacted]"),
+    # a class known by its name, as an argument list and as a message
+    (f"gave up: ReadTimeout('{KEY}') {TOKEN}", "gave up: ReadTimeout"),
+    (f"gave up: ConnectError: {KEY}\n{TOKEN}", "gave up: ConnectError"),
+    (f"gave up: OddException: {KEY}", "gave up: OddException"),
+    (f"gave up: ExceptionGroup('{KEY}', [])", "gave up: ExceptionGroup"),
+    # the sentence of the refusal by itself
+    (f"Illegal header value b'Bearer {KEY}\\n'", "Illegal header value [redacted]"),
+    (f"illegal header line: bytearray(b'{KEY}')", "illegal header line [redacted]"),
+    (f"Invalid leading whitespace or return character(s) in header value: '{KEY}\n{TOKEN}'",
+     "Invalid leading whitespace or return character(s) in header value [redacted]"),
+    (f"Invalid leading whitespace, reserved character(s), or return character(s) in header value: '{KEY}'",
+     "Invalid leading whitespace, reserved character(s), or return character(s) in header value [redacted]"),
+    (f"refused header 'X-Key: {KEY}'", "refused header [redacted]"),
+    (f"invalid headers: {KEY}", "invalid headers [redacted]"),
+    (f"Header part ({KEY!r}) from ('X-Key', {KEY!r}) must be of type str", "Header part [redacted]"),
+    # a header list that names an error is still a header list
+    (f"return_value=(302, [(b'X-A', b'{KEY} OddError: x'), (b'X-B', b'y')])",
+     "return_value=(302, [headers])"),
+    # the credential of a proxy, and a proxy with none
+    (f"x.started port=1 auth=(b'user', b'{KEY}') timeout=5", "x.started port=1 auth= [redacted]"),
+    ("x.started port=1 auth=None", "x.started port=1 auth=None"),
+    # and what reads as before
+    ("connect_tcp.failed exception=", "connect_tcp.failed exception="),
+    ("Error 5, Timeout(5), an Exception", "Error 5, Timeout(5), an Exception"),
+    ("invalid pool\nheader value x", "invalid pool\nheader value x"),                # two sentences
+    ("an illegal header", "an illegal header"), ("valid header value b'x'", "valid header value b'x'"),
+])
+def test_what_a_failure_says_is_its_event_and_its_class(text, expected):
+    assert redact_http_client(text) == expected
+    assert redact_http_client(expected) == expected
+
+
+class _Odd(Exception):
+    """A class whose name says nothing."""
+
+
+@pytest.mark.parametrize("msg,args,expected", [
+    ("Retrying (%r) after connection broken by '%r': %s", ("Retry", _Odd(KEY), f"/v1/{TOKEN}"),
+     "Retrying ('Retry') after connection broken by '_Odd"),
+    ("Failed to parse headers (url=%s): %s", (_URL, _Odd(KEY)),
+     "Failed to parse headers (url=https://files.example.org/[redacted] _Odd"),
+    ("%(n)d failed: %(error)s", ({"n": 3, "error": _Odd(KEY)},), "3 failed: _Odd"),
+    ("%.12s and %s", (_Odd(KEY), f"\n{TOKEN}"), ""),                           # a class cut short is no class
+    (_Odd(KEY), None, "_Odd"),
+    ("Illegal header value %r", (KEY,), "Illegal header value [redacted]"),     # the quote is the arg
+    ("%s header %s", ("refused", KEY), "refused header [redacted]"),
+])
+def test_a_failure_among_the_args_is_its_class_too(msg, args, expected):
+    record = _record(msg, args)
+    assert KEY in _everything(record)
+    assert HttpClientRedaction().filter(record) is True
+    assert (record.getMessage(), record.args) == (expected, ())
+    assert KEY not in _everything(record) and TOKEN not in _everything(record)
+
+
+class _Group(Exception):
+    """What an ``ExceptionGroup`` is to a reader (the builtin came with Python 3.11)."""
+
+    exceptions = (_Odd(KEY), ValueError(TOKEN))
+
+
+def test_a_group_among_the_args_is_its_class_and_the_classes_it_holds():
+    record = _record("gave up: %s", (_Group(KEY),))
+    assert HttpClientRedaction().filter(record) is True
+    assert record.getMessage() == "gave up: _Group[_Odd,ValueError]" and KEY not in _everything(record)
+
+
+def test_an_exception_no_placeholder_writes_is_its_class_in_the_args():
+    record = _record("%(n)d failed", ({"n": 3, "error": _Odd(KEY)},))
+    assert HttpClientRedaction().filter(record) and record.args == {"n": 3, "error": "_Odd"}
+
+
+def test_the_traceback_of_a_client_line_is_the_class_of_its_exception():
+    error = _Odd(f"Bearer {KEY}")
+    record = _with(_record("%s gave up", ("pool",)), exc_info=(_Odd, error, None), exc_text=KEY)
+    assert KEY in logging.Formatter().format(logging.makeLogRecord(dict(vars(record))))
+    assert HttpClientRedaction().filter(record) is True
+    assert logging.Formatter().format(record) == "pool gave up exception=_Odd"
+    assert record.args == ("pool",) and KEY not in _everything(record)
+    nothing = _with(_record("gave up", None), exc_info=(None, None, None))      # no exception was active
+    assert HttpClientRedaction().filter(nothing) and logging.Formatter().format(nothing) == "gave up"
+
+
 SCOPE = f"acme:{PERSON}"
-LABEL = "Zorbina Quexada"
 
 
 def _memory_line(caplog, fmt: str, *args) -> logging.LogRecord:
@@ -336,6 +487,7 @@ def test_a_line_with_nothing_of_the_table_is_byte_for_byte_the_servers(target):
     (f'/api/callback?a="&code={CODE}', '/api/callback?a="&code=[code]'),
     (f"/api/callback?code={CODE}&CODE={CODE}x", "/api/callback?code=[code]&CODE=[code]"),
     (f"/hook/{KEY}?next=/hook/{KEY}", "/hook/[key]?next=/hook/[key]"),  # nested in the query
+    (f"/x?next=/api/callback?code={CODE}", "/x?next=/api/callback?code=[code]"),        # a query of its own
     (f"{ADMIN}/people/{PERSON}@host/toggle", f"{ADMIN}/people/[person_id]/toggle"),
     (f"/hook/a'{KEY}\"{KEY}/x", "/hook/[key]/x"),                       # a decoded path's quotes
 ])
@@ -374,8 +526,8 @@ def test_a_finished_message_is_rewritten_and_a_format_string_with_args_never_is(
     assert REDACTION.filter(fmt) and fmt.msg == "/hook/%s %d" and fmt.getMessage() == "/hook/k 7"
 
 
-def test_a_redaction_that_raises_costs_the_process_nothing(monkeypatch):
-    """The filter ASKED for the rewrite, it raised, and the record goes on whole; the next line is
+def test_a_redaction_that_raises_keeps_nothing_of_the_line_and_costs_the_process_nothing(monkeypatch):
+    """The filter ASKED for the rewrite, it raised, and the record is the fixed line; the next line is
     rewritten as if nothing had happened."""
     redaction, asked = AccessLogRedaction(ROUTES), []
 
@@ -384,13 +536,192 @@ def test_a_redaction_that_raises_costs_the_process_nothing(monkeypatch):
         raise ZeroDivisionError
     with monkeypatch.context() as broken:
         broken.setattr(redaction, "redact", raising)
-        for record, first in ((_record("%s %d", ("x", 7)), "x"), (_record("done", None), "done"),
-                              (_record("%(a)s", ({"a": "y"},)), "y")):
-            said = record.getMessage()
-            assert redaction.filter(record) is True and record.getMessage() == said
-            assert asked.pop() == first and asked == []
+        for record in (_record("%s %d", (KEY, 7)), _record(KEY, None), _record("%(a)s", ({"a": KEY},))):
+            assert KEY in record.getMessage()
+            assert redaction.filter(record) is True and asked.pop() == KEY and asked == []
+            assert (record.getMessage(), record.args) == (ACCESS_LINE_UNREADABLE, ())
     after = _record("%s %d", (f"/hook/{KEY}", 7))
     assert redaction.filter(after) is True and after.args == ("/hook/[key]", 7)
+
+
+class _Rendered:
+    """A value that is not text and writes a secret when a line is formatted."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def __str__(self) -> str:
+        return self._text
+
+
+class _Lazy:
+    """A lazy object of a web framework, outside the request it belongs to."""
+
+    @property
+    def __class__(self):
+        raise RuntimeError("no request here")
+
+
+def _with(record: logging.LogRecord, **attributes) -> logging.LogRecord:
+    vars(record).update(attributes)
+    return record
+
+
+@pytest.mark.parametrize("record", [
+    _with(_record("%s", None), args=[f"/hook/{KEY}"]),                  # neither a tuple nor a mapping
+    _with(_record("%s", None), args=f"/hook/{KEY}"),
+    _record(f"/hook/{KEY} %s %s", ("one",)),                            # too few
+    _record(f"/hook/{KEY}", ("one", "two")),                            # too many
+    _record(f"/hook/{KEY} %d", ("word",)),                              # not a number
+    _record(f"/hook/{KEY} %s 100%", ("one",)),                         # a format cut short
+    _record(f"/hook/{KEY} %(gone)s", ({"path": "/a"},)),                # a name nobody passed
+], ids=["a_list", "a_text", "too_few", "too_many", "not_a_number", "cut_short", "no_such_name"])
+@pytest.mark.parametrize("redaction,line", [
+    (AccessLogRedaction(ROUTES), ACCESS_LINE_UNREADABLE),
+    (HttpClientRedaction(), HTTP_CLIENT_LINE_UNREADABLE)], ids=["server", "client"])
+def test_a_line_that_does_not_format_is_the_fixed_one_on_every_output(capsys, redaction, line, record):
+    record = logging.makeLogRecord(dict(vars(record)))
+    assert KEY in f"{record.msg} {record.args}"
+    stream = io.StringIO()
+    assert redaction.filter(record) is True
+    logging.StreamHandler(stream).handle(record)
+    assert stream.getvalue() == line + "\n" and capsys.readouterr().err == ""
+    assert (record.args, KEY in _everything(record)) == ((), False)
+
+
+def test_a_memory_line_that_does_not_format_is_the_fixed_one():
+    record = _record(f"{LABEL} %d", ("word",))
+    assert MemoryLibraryRedaction(digest).filter(record) is True
+    assert (record.getMessage(), record.args) == (MEMORY_LIBRARY_LINE_UNREADABLE, ())
+
+
+def test_a_value_that_is_not_text_is_masked_as_the_line_would_write_it():
+    record = _record("%s %s %d", (_Rendered(f"/hook/{KEY}"), f"/hook/{KEY}".encode(), 7))
+    assert REDACTION.filter(record) and record.args == ("/hook/[key]", "b'/hook/[key]", 7)
+    record = _record(_Rendered(f"GET /hook/{KEY}?a=1"), None)
+    assert REDACTION.filter(record) and record.msg == "GET /hook/[key]?a=1"
+    kept = _Rendered("/health")
+    record = _record("%s", (kept,))
+    assert REDACTION.filter(record) and record.args == (kept,)
+
+
+@pytest.mark.parametrize("redaction,line", [
+    (AccessLogRedaction(ROUTES), ACCESS_LINE_UNREADABLE),
+    (HttpClientRedaction(), HTTP_CLIENT_LINE_UNREADABLE),
+    (MemoryLibraryRedaction(digest), MEMORY_LIBRARY_LINE_UNREADABLE)], ids=["server", "client", "memory"])
+def test_the_fixed_line_has_no_exception_no_stack_and_no_extra_of_the_original(redaction, line):
+    error = ValueError(KEY)
+    record = _with(_record("scope=%s %s", (KEY,)), exc_info=(ValueError, error, None), exc_text=KEY,
+                   stack_info=KEY, color_message=f"{KEY} %s", path=f"/hook/{KEY}", held=7,
+                   phone=4155550100.0, flag=True, lazy=_Lazy())
+    assert redaction.filter(record) is True and KEY not in _everything(record)
+    # the names stay: the format of a handler may ask for them
+    said = logging.Formatter("%(message)s|%(color_message)s|%(held)d|%(phone)d|%(flag)d|%(lazy)s").format(record)
+    assert said == f"{line}|[redacted]|0|0|0|[redacted]"
+
+
+@pytest.mark.parametrize("status,shown", [(404, "404 Not Found"), (4155550100, "0 "), (_Rendered(KEY), "0 "),
+                                          (True, "0 "), (99, "0 "), (100, "100 Continue"), (599, "599 "),
+                                          (600, "0 "), (HTTPStatus.BAD_GATEWAY, "502 Bad Gateway"),
+                                          pytest.param(_Lazy(), "0 ", id="lazy")])
+def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch, status, shown):
+    redaction = AccessLogRedaction(ROUTES)
+    monkeypatch.setattr(redaction, "redact", lambda text: 1 / 0)
+    record = _record('%s - "%s %s HTTP/%s" %s', ("127.0.0.1:1", "GET", f"/hook/{KEY}", "1.1", status))
+    assert redaction.filter(record) is True and KEY not in _everything(record)
+    assert record.getMessage() == f"{ACCESS_LINE_UNREADABLE} {shown.split()[0]}" and len(record.args) == 5
+    assert type(record.args[4]) is int
+    formatter = pytest.importorskip("uvicorn.logging").AccessFormatter(
+        '%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
+    assert formatter.format(record) == f'[redacted] - "[redacted] [redacted] HTTP/[redacted]" {shown}'
+
+
+@pytest.mark.parametrize("args", [("a", "GET", f"/hook/{KEY}", "1.1", 200, "six"),
+                                  ["a", "GET", f"/hook/{KEY}", "1.1", 200],
+                                  dict.fromkeys(("a", "b", "c", "d", "e"), KEY)], ids=["six", "a_list", "a_mapping"])
+def test_only_the_servers_own_five_args_have_a_status_to_keep(args):
+    record = _with(_record(f"/hook/{KEY} %d", None), args=args)
+    assert AccessLogRedaction(ROUTES).filter(record) is True and KEY not in _everything(record)
+    assert (record.getMessage(), record.args) == (ACCESS_LINE_UNREADABLE, ())
+
+
+def test_the_fixed_line_keeps_nothing_a_record_factory_or_an_earlier_handler_put_there(monkeypatch):
+    """The factory is there BEFORE the module is read, as in a host that sets its log up first."""
+    before = logging.getLogRecordFactory()
+
+    def factory(*args, **kwargs):
+        record = before(*args, **kwargs)
+        record.request_path = f"/hook/{KEY}"
+        return record
+    monkeypatch.setattr(logging, "_logRecordFactory", factory)
+    fresh = importlib.util.module_from_spec(importlib.util.find_spec(AL.__name__))
+    monkeypatch.setitem(sys.modules, AL.__name__, fresh)
+    fresh.__spec__.loader.exec_module(fresh)
+    record = factory(ACCESS_LOGGER, logging.INFO, __file__, 1, "%s %s", ("one",), None)
+    record.message = f"/hook/{KEY}"
+    assert fresh.AccessLogRedaction().filter(record) is True
+    assert record.request_path == "[redacted]" and KEY not in _everything(record)
+
+
+def _growth(rewrite, piece: str, head: str = "") -> float:
+    """How many times the work of 4 KiB the work of 64 KiB is, both made of ``piece``: about 16 for one pass
+    over the text, about 256 for one pass from each of its repetitions. A ratio of the CPU time of this
+    thread, so neither a slow machine nor a busy one changes the answer."""
+    def work(size: int, tries: int) -> float:
+        text, best = head + piece * (size // len(piece)), float("inf")
+        for _ in range(tries):
+            start = time.thread_time()
+            rewrite(text)
+            best = min(best, time.thread_time() - start)
+        return best
+    return work(64 * 1024, 2) / work(4 * 1024, 20)
+
+
+@pytest.mark.parametrize("piece,head", [
+    ("/hook/x", ""), ("/hook/x", "/?"), ("/hook/x?", ""), ("/hook/", ""), ("/", ""), ("?", "/hook/x"),
+    ("a", "/hook/"), ("&code=x", "/hook/x?")])
+def test_a_target_somebody_else_chose_is_rewritten_in_one_pass(piece, head):
+    """Whoever sends the request chooses the target, and its line is rewritten on the loop that serves."""
+    redaction = AccessLogRedaction([SecretRoute("/hook/{key}", path=("key",), query=("code",))])
+    assert redaction.redact(f"/hook/{KEY}/hook/{KEY}?code={CODE}") == "/hook/[key]/hook/[key]?code=[code]"
+    assert _growth(redaction.redact, piece, head) < 64
+
+
+def test_a_header_list_with_no_end_is_cut_in_one_pass():
+    assert redact_http_client(f"x [(b'a', b'{KEY}") == "x [headers]"
+    assert _growth(redact_http_client, "[(b'") < 64
+
+
+def test_a_target_with_no_host_before_it_is_cut_from_the_lines_of_urllib3(monkeypatch):
+    urllib3 = pytest.importorskip("urllib3")
+    names = ("urllib3.connectionpool", "urllib3.util.retry", "urllib3.poolmanager", "urllib3.connection",
+             "urllib3.response")
+    said: "list[str]" = []
+    keep = logging.Handler()
+    keep.emit = lambda record: said.append(_everything(record))         # type: ignore[method-assign]
+    monkeypatch.setattr(logging.getLogger("urllib3"), "handlers", [keep])
+    monkeypatch.setattr(logging.getLogger("urllib3"), "propagate", False)
+    for name in names:
+        monkeypatch.setattr(logging.getLogger(name), "filters", [])
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.DEBUG)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get() -> str:
+        said.clear()
+        pool = urllib3.HTTPConnectionPool("127.0.0.1", server.server_address[1])
+        pool.request("GET", f"/v1/{KEY}?t={CODE}", redirect=False)
+        with pytest.raises(urllib3.exceptions.MaxRetryError):
+            urllib3.HTTPConnectionPool("127.0.0.1", 1).request("GET", f"/v1/{KEY}", retries=1)
+        return "\n".join(said)
+    try:
+        assert KEY in get() and len(said) > 5
+        install_http_client_redaction(names)
+        after = get()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert KEY not in after and CODE not in after and '"GET /[redacted] HTTP/1.1" 302' in after
 
 
 def test_it_is_installed_once_per_table_and_two_tables_both_mask(bare):
@@ -428,10 +759,15 @@ def test_the_servers_own_formatter_reads_the_rewritten_record():
      "return_value=(b'HTTP/1.1', 302, b'Found', [headers])"),
     (f"return_value=(302, [(b'X-Session', b'{KEY}'), (b'Location', b'https://h.example/x')])",
      "return_value=(302, [headers])"),                                  # a URL ends the list
+    (f"return_value=(302, [(b'X-A', b'a)] {KEY}'), (b'X-B', b'y')])",
+     "return_value=(302, [headers])"),                                  # a value that looks like its end
     ("https://h.example'x/secret", "https://h.example'x/[redacted]"),
     ("https://a@b:pw@example.org/x", "https://example.org/[redacted]"),
     ("'https://h.example'", "'https://h.example'"),
     ("no url here, 200 OK", "no url here, 200 OK"),
+    ("/v1/x?t=1", "/[redacted]"), ('"GET /v1/x HTTP/1.1" 200', '"GET /[redacted] HTTP/1.1" 200'),
+    ("(url='/v1/x'): y", "(url='/[redacted] y"),                        # a target with no host before it
+    ("GET / HTTP/1.1", "GET / HTTP/1.1"), ("3/4 of //", "3/4 of //"),
 ])
 def test_only_what_follows_the_authority_and_the_headers_are_cut(text, expected):
     assert redact_http_client(text) == expected
@@ -454,6 +790,12 @@ def test_a_url_in_the_format_string_itself_is_cut():
     record = _record(f"retrying {_URL}", None)
     assert HttpClientRedaction().filter(record) and record.getMessage() == (
         "retrying https://files.example.org/[redacted]")
+
+
+def test_a_url_that_holds_a_placeholder_is_not_left_with_an_arg_too_many():
+    record = _record("retrying https://files.example.org/v1/%s", (KEY,))
+    assert HttpClientRedaction().filter(record) is True
+    assert (record.getMessage(), record.args) == (HTTP_CLIENT_LINE_UNREADABLE, ())
 
 
 class _Unprintable:
@@ -564,7 +906,8 @@ def test_the_loggers_are_the_ones_the_libraries_write_on():
         "cogno_engram.postgres", "cogno_engram.reranker", "cogno_engram.write_loss")
 
 
-def test_the_two_fixed_lines_say_which_library_and_nothing_else():
+def test_the_fixed_lines_say_which_library_and_nothing_else():
+    assert ACCESS_LINE_UNREADABLE == "access line [redacted]"
     assert HTTP_CLIENT_LINE_UNREADABLE == "HTTP client line [redacted]"
     assert MEMORY_LIBRARY_LINE_UNREADABLE == "memory library line [redacted]"
 
