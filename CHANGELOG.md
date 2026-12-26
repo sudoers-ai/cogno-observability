@@ -81,6 +81,8 @@
   header or the URL it is about, and an `Authorization` that could not be written reached the log whole. The
   message, the traceback and the quoted header are gone from the lines of its loggers, and from
   `redact_http_client`; the event and the class stay.
+- **A line is rewritten in one pass.** A row with a `query` tried the whole target again from each repetition
+  of its own route, so one request with a long path held the server while its line was written.
 
 ## 0.1.2 — 2026-12-10
 

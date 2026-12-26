@@ -156,20 +156,29 @@ def _mask_segments(names: "list[str]", masked: "frozenset[str]") -> _Replacer:
     return replace
 
 
-def _mask_query(params: "Tuple[str, ...]") -> _Replacer:
+#: A request target with a query: a whole run of non-whitespace, tried once, from its first character.
+_TARGET_WITH_QUERY = re.compile(r"(?<!\S)\S*\?\S*")
+
+
+def _mask_query(route: "re.Pattern[str]", params: "Tuple[str, ...]") -> _Replacer:
     """Masks the VALUE of every ``name=value`` pair whose name, decoded and case-folded, is one
-    of ``params`` (a repeated parameter is masked every time). A pair is split on ``&``, the one
-    separator Starlette reads; every other byte of the query is kept."""
+    of ``params`` (a repeated parameter is masked every time), in the query of the first path that
+    ``route`` is found in. A pair is split on ``&``, the one separator Starlette reads; every other byte of
+    the query is kept. The route is SEARCHED in each part, not tried from each of its repetitions to the end
+    of the target: whoever sends the request chooses how long that is."""
     labels = {p.casefold(): p for p in params}
 
+    def mask(pair: str) -> str:
+        name, eq, _ = pair.partition("=")
+        label = labels.get(unquote_plus(name).casefold())
+        return f"{name}=[{label}]" if eq and label else pair
+
     def replace(m: "re.Match[str]") -> str:
-        pairs = []
-        for pair in m.group("query").split("&"):
-            name, eq, _ = pair.partition("=")
-            label = labels.get(unquote_plus(name).casefold())
-            pairs.append(f"{name}=[{label}]" if eq and label else pair)
-        a, b = m.span("query")
-        return m.string[m.start():a] + "&".join(pairs) + m.string[b:m.end()]
+        parts = m.group(0).split("?")
+        for i, part in enumerate(parts[:-1], start=1):
+            if route.search(part):
+                return "?".join(parts[:i]) + "?" + "&".join(map(mask, "?".join(parts[i:]).split("&")))
+        return m.group(0)
     return replace
 
 
@@ -179,12 +188,11 @@ def _compile(route: SecretRoute) -> "tuple[list[_Rule], list[_Rule]]":
     if unknown or not (route.path or route.query):
         raise ValueError(f"access_log: row {route.template!r} masks nothing it has: "
                          f"{sorted(unknown) or 'no path and no query parameter'}")
-    segs = ([(re.compile(pattern, re.IGNORECASE), _mask_segments(names, frozenset(route.path)))]
-            if route.path else [])
+    found = re.compile(pattern, re.IGNORECASE)
+    segs = [(found, _mask_segments(names, frozenset(route.path)))] if route.path else []
     # The query is matched to the whitespace that ends the request target (a raw query may hold
     # a `"`, so a quote does not end it).
-    query = ([(re.compile(pattern + r"[^\s?]*\?(?P<query>\S*)", re.IGNORECASE),
-               _mask_query(route.query))] if route.query else [])
+    query = [(_TARGET_WITH_QUERY, _mask_query(found, route.query))] if route.query else []
     return segs, query
 
 
@@ -340,8 +348,8 @@ HTTP_CLIENT_LINE_UNREADABLE = "HTTP client line [redacted]"
 #: ends a URL here**: an apostrophe is a legal character in every part of one, so a quotation mark is
 #: no boundary, and one that closes the URL goes with the tail.
 _URL_TAIL = re.compile(r"(?i)\b((?:https?|wss?)://)(?:[^\s/?#]*@)?([^\s/?#]+)([/?#]\S*)?")
-#: httpcore's rendering of a header list: ``[(b'name', b'value'), …]``.
-_HEADER_LIST = re.compile(r"\[\(b['\"].*\)\]")
+#: httpcore's rendering of a header list: ``[(b'name', b'value'), …]``; to the end of the line when it has no end.
+_HEADER_LIST = re.compile(r"\[\(b['\"](?:.*\)\]|.*)")
 #: What stands for an exception among the args until the line is written: its class, between two marks.
 _RAISED_MARK = "\0raised:"
 _RAISED = re.compile(_RAISED_MARK + r"(?:([^\0]*)\0)?.*", re.DOTALL)

@@ -13,6 +13,7 @@ import io
 import logging
 import pathlib
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -438,6 +439,7 @@ def test_a_line_with_nothing_of_the_table_is_byte_for_byte_the_servers(target):
     (f'/api/callback?a="&code={CODE}', '/api/callback?a="&code=[code]'),
     (f"/api/callback?code={CODE}&CODE={CODE}x", "/api/callback?code=[code]&CODE=[code]"),
     (f"/hook/{KEY}?next=/hook/{KEY}", "/hook/[key]?next=/hook/[key]"),  # nested in the query
+    (f"/x?next=/api/callback?code={CODE}", "/x?next=/api/callback?code=[code]"),        # a query of its own
     (f"{ADMIN}/people/{PERSON}@host/toggle", f"{ADMIN}/people/[person_id]/toggle"),
     (f"/hook/a'{KEY}\"{KEY}/x", "/hook/[key]/x"),                       # a decoded path's quotes
 ])
@@ -572,6 +574,35 @@ def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch
     formatter = pytest.importorskip("uvicorn.logging").AccessFormatter(
         '%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
     assert formatter.format(record) == f'[redacted] - "[redacted] [redacted] HTTP/[redacted]" {shown}'
+
+
+def _growth(rewrite, piece: str, head: str = "") -> float:
+    """How many times the work of 4 KiB the work of 64 KiB is, both made of ``piece``: about 16 for one pass
+    over the text, about 256 for one pass from each of its repetitions. A ratio of the CPU time of this
+    thread, so neither a slow machine nor a busy one changes the answer."""
+    def work(size: int, tries: int) -> float:
+        text, best = head + piece * (size // len(piece)), float("inf")
+        for _ in range(tries):
+            start = time.thread_time()
+            rewrite(text)
+            best = min(best, time.thread_time() - start)
+        return best
+    return work(64 * 1024, 2) / work(4 * 1024, 20)
+
+
+@pytest.mark.parametrize("piece,head", [
+    ("/hook/x", ""), ("/hook/x", "/?"), ("/hook/x?", ""), ("/hook/", ""), ("/", ""), ("?", "/hook/x"),
+    ("a", "/hook/"), ("&code=x", "/hook/x?")])
+def test_a_target_somebody_else_chose_is_rewritten_in_one_pass(piece, head):
+    """Whoever sends the request chooses the target, and its line is rewritten on the loop that serves."""
+    redaction = AccessLogRedaction([SecretRoute("/hook/{key}", path=("key",), query=("code",))])
+    assert redaction.redact(f"/hook/{KEY}/hook/{KEY}?code={CODE}") == "/hook/[key]/hook/[key]?code=[code]"
+    assert _growth(redaction.redact, piece, head) < 64
+
+
+def test_a_header_list_with_no_end_is_cut_in_one_pass():
+    assert redact_http_client(f"x [(b'a', b'{KEY}") == "x [headers]"
+    assert _growth(redact_http_client, "[(b'") < 64
 
 
 def test_it_is_installed_once_per_table_and_two_tables_both_mask(bare):
