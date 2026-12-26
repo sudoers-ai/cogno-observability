@@ -368,7 +368,10 @@ def test_the_credential_of_a_socks_proxy_does_not_reach_a_record(bare, caplog, m
     (f"illegal header line: bytearray(b'{KEY}')", "illegal header line [redacted]"),
     (f"Invalid leading whitespace or return character(s) in header value: '{KEY}\n{TOKEN}'",
      "Invalid leading whitespace or return character(s) in header value [redacted]"),
+    (f"Invalid leading whitespace, reserved character(s), or return character(s) in header value: '{KEY}'",
+     "Invalid leading whitespace, reserved character(s), or return character(s) in header value [redacted]"),
     (f"refused header 'X-Key: {KEY}'", "refused header [redacted]"),
+    (f"invalid headers: {KEY}", "invalid headers [redacted]"),
     (f"Header part ({KEY!r}) from ('X-Key', {KEY!r}) must be of type str", "Header part [redacted]"),
     # a header list that names an error is still a header list
     (f"return_value=(302, [(b'X-A', b'{KEY} OddError: x'), (b'X-B', b'y')])",
@@ -379,6 +382,7 @@ def test_the_credential_of_a_socks_proxy_does_not_reach_a_record(bare, caplog, m
     # and what reads as before
     ("connect_tcp.failed exception=", "connect_tcp.failed exception="),
     ("Error 5, Timeout(5), an Exception", "Error 5, Timeout(5), an Exception"),
+    ("invalid pool\nheader value x", "invalid pool\nheader value x"),                # two sentences
     ("an illegal header", "an illegal header"), ("valid header value b'x'", "valid header value b'x'"),
 ])
 def test_what_a_failure_says_is_its_event_and_its_class(text, expected):
@@ -407,6 +411,18 @@ def test_a_failure_among_the_args_is_its_class_too(msg, args, expected):
     assert HttpClientRedaction().filter(record) is True
     assert (record.getMessage(), record.args) == (expected, ())
     assert KEY not in _everything(record) and TOKEN not in _everything(record)
+
+
+class _Group(Exception):
+    """What an ``ExceptionGroup`` is to a reader (the builtin came with Python 3.11)."""
+
+    exceptions = (_Odd(KEY), ValueError(TOKEN))
+
+
+def test_a_group_among_the_args_is_its_class_and_the_classes_it_holds():
+    record = _record("gave up: %s", (_Group(KEY),))
+    assert HttpClientRedaction().filter(record) is True
+    assert record.getMessage() == "gave up: _Group[_Odd,ValueError]" and KEY not in _everything(record)
 
 
 def test_an_exception_no_placeholder_writes_is_its_class_in_the_args():
@@ -596,7 +612,7 @@ def test_a_value_that_is_not_text_is_masked_as_the_line_would_write_it():
 def test_the_fixed_line_has_no_exception_no_stack_and_no_extra_of_the_original(redaction, line):
     error = ValueError(KEY)
     record = _with(_record("scope=%s %s", (KEY,)), exc_info=(ValueError, error, None), exc_text=KEY,
-                   stack_info=KEY, color_message=f"{KEY} %s", held=7,
+                   stack_info=KEY, color_message=f"{KEY} %s", path=f"/hook/{KEY}", held=7,
                    phone=4155550100.0, flag=True, lazy=_Lazy())
     assert redaction.filter(record) is True and KEY not in _everything(record)
     # the names stay: the format of a handler may ask for them
@@ -605,7 +621,8 @@ def test_the_fixed_line_has_no_exception_no_stack_and_no_extra_of_the_original(r
 
 
 @pytest.mark.parametrize("status,shown", [(404, "404 Not Found"), (4155550100, "0 "), (_Rendered(KEY), "0 "),
-                                          (True, "0 "), (HTTPStatus.BAD_GATEWAY, "502 Bad Gateway"),
+                                          (True, "0 "), (99, "0 "), (100, "100 Continue"), (599, "599 "),
+                                          (600, "0 "), (HTTPStatus.BAD_GATEWAY, "502 Bad Gateway"),
                                           pytest.param(_Lazy(), "0 ", id="lazy")])
 def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch, status, shown):
     redaction = AccessLogRedaction(ROUTES)
@@ -617,6 +634,15 @@ def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch
     formatter = pytest.importorskip("uvicorn.logging").AccessFormatter(
         '%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
     assert formatter.format(record) == f'[redacted] - "[redacted] [redacted] HTTP/[redacted]" {shown}'
+
+
+@pytest.mark.parametrize("args", [("a", "GET", f"/hook/{KEY}", "1.1", 200, "six"),
+                                  ["a", "GET", f"/hook/{KEY}", "1.1", 200],
+                                  dict.fromkeys(("a", "b", "c", "d", "e"), KEY)], ids=["six", "a_list", "a_mapping"])
+def test_only_the_servers_own_five_args_have_a_status_to_keep(args):
+    record = _with(_record(f"/hook/{KEY} %d", None), args=args)
+    assert AccessLogRedaction(ROUTES).filter(record) is True and KEY not in _everything(record)
+    assert (record.getMessage(), record.args) == (ACCESS_LINE_UNREADABLE, ())
 
 
 def test_the_fixed_line_keeps_nothing_a_record_factory_or_an_earlier_handler_put_there(monkeypatch):
@@ -733,6 +759,8 @@ def test_the_servers_own_formatter_reads_the_rewritten_record():
      "return_value=(b'HTTP/1.1', 302, b'Found', [headers])"),
     (f"return_value=(302, [(b'X-Session', b'{KEY}'), (b'Location', b'https://h.example/x')])",
      "return_value=(302, [headers])"),                                  # a URL ends the list
+    (f"return_value=(302, [(b'X-A', b'a)] {KEY}'), (b'X-B', b'y')])",
+     "return_value=(302, [headers])"),                                  # a value that looks like its end
     ("https://h.example'x/secret", "https://h.example'x/[redacted]"),
     ("https://a@b:pw@example.org/x", "https://example.org/[redacted]"),
     ("'https://h.example'", "'https://h.example'"),
