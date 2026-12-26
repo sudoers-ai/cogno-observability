@@ -666,6 +666,38 @@ def test_a_header_list_with_no_end_is_cut_in_one_pass():
     assert _growth(redact_http_client, "[(b'") < 64
 
 
+def test_a_target_with_no_host_before_it_is_cut_from_the_lines_of_urllib3(monkeypatch):
+    urllib3 = pytest.importorskip("urllib3")
+    names = ("urllib3.connectionpool", "urllib3.util.retry", "urllib3.poolmanager", "urllib3.connection",
+             "urllib3.response")
+    said: "list[str]" = []
+    keep = logging.Handler()
+    keep.emit = lambda record: said.append(_everything(record))         # type: ignore[method-assign]
+    monkeypatch.setattr(logging.getLogger("urllib3"), "handlers", [keep])
+    monkeypatch.setattr(logging.getLogger("urllib3"), "propagate", False)
+    for name in names:
+        monkeypatch.setattr(logging.getLogger(name), "filters", [])
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.DEBUG)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get() -> str:
+        said.clear()
+        pool = urllib3.HTTPConnectionPool("127.0.0.1", server.server_address[1])
+        pool.request("GET", f"/v1/{KEY}?t={CODE}", redirect=False)
+        with pytest.raises(urllib3.exceptions.MaxRetryError):
+            urllib3.HTTPConnectionPool("127.0.0.1", 1).request("GET", f"/v1/{KEY}", retries=1)
+        return "\n".join(said)
+    try:
+        assert KEY in get() and len(said) > 5
+        install_http_client_redaction(names)
+        after = get()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert KEY not in after and CODE not in after and '"GET /[redacted] HTTP/1.1" 302' in after
+
+
 def test_it_is_installed_once_per_table_and_two_tables_both_mask(bare):
     logger = logging.getLogger(RATE_LIMIT_LOGGER)
     install_access_log_redaction(ROUTES, RATE_LIMIT_LOGGER, mask_query=False)
@@ -705,6 +737,9 @@ def test_the_servers_own_formatter_reads_the_rewritten_record():
     ("https://a@b:pw@example.org/x", "https://example.org/[redacted]"),
     ("'https://h.example'", "'https://h.example'"),
     ("no url here, 200 OK", "no url here, 200 OK"),
+    ("/v1/x?t=1", "/[redacted]"), ('"GET /v1/x HTTP/1.1" 200', '"GET /[redacted] HTTP/1.1" 200'),
+    ("(url='/v1/x'): y", "(url='/[redacted] y"),                        # a target with no host before it
+    ("GET / HTTP/1.1", "GET / HTTP/1.1"), ("3/4 of //", "3/4 of //"),
 ])
 def test_only_what_follows_the_authority_and_the_headers_are_cut(text, expected):
     assert redact_http_client(text) == expected

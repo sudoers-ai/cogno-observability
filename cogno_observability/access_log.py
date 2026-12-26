@@ -352,6 +352,9 @@ HTTP_CLIENT_LINE_UNREADABLE = "HTTP client line [redacted]"
 _URL_TAIL = re.compile(r"(?i)\b((?:https?|wss?)://)(?:[^\s/?#]*@)?([^\s/?#]+)([/?#]\S*)?")
 #: httpcore's rendering of a header list: ``[(b'name', b'value'), …]``; to the end of the line when it has no end.
 _HEADER_LIST = re.compile(r"\[\(b['\"](?:.*\)\]|.*)")
+#: The target of a request with no host before it, as urllib3 writes it: an arg of its own, or after a space or a
+#: quotation mark.
+_BARE_TARGET = re.compile(r"(?<![^\s'\"])/[^\s/]\S*")
 #: What stands for an exception among the args until the line is written: its class, between two marks.
 _RAISED_MARK = "\0raised:"
 _RAISED = re.compile(_RAISED_MARK + r"(?:([^\0]*)\0)?.*", re.DOTALL)
@@ -377,11 +380,13 @@ def _without_quotes(text: str) -> str:
 
 
 def redact_http_client(text: str) -> str:
-    """The text with every URL cut to its scheme and host, every httpcore header list replaced by
+    """The text with every URL cut to its scheme and host, a target with no host before it cut to
+    ``/[redacted]``, every httpcore header list replaced by
     ``[headers]``, an exception by its class, and a header the client refused or the credential of a proxy by
     ``[redacted]``. The line ends at the last three. Pure; text with none of them comes back unchanged. The header list goes
     first: a URL inside it would otherwise take the end of the list with it."""
-    return _without_quotes(_URL_TAIL.sub(_strip_url, _HEADER_LIST.sub("[headers]", text)))
+    text = _URL_TAIL.sub(_strip_url, _HEADER_LIST.sub("[headers]", text))
+    return _BARE_TARGET.sub("/[redacted]", _without_quotes(text))
 
 
 class _Raised:
