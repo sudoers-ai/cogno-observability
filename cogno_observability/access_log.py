@@ -358,9 +358,10 @@ _RAISED = re.compile(_RAISED_MARK + r"(?:([^\0]*)\0)?.*", re.DOTALL)
 #: the line ends with the class.
 _EXCEPTION_TEXT = re.compile(r"(\bexception=[\w.]+|\bconnection broken by '[\w.]+"
                              r"|Error|Exception(?:Group)?|[a-z]Timeout)(?:\(|: ).*", re.DOTALL)
-#: A sentence that quotes a header the client refused, or the target it gave up on, to the end of the line.
+#: A sentence that quotes a header the client refused, the target it gave up on, or the ``auth=(user, password)``
+#: of a SOCKS proxy, to the end of the line.
 _QUOTED = re.compile(r"\b((?:illegal|invalid|refused)\b[^\n]{0,80}?\bheaders?\b(?:\s+(?:name|value|line)\b)?"
-                     r"|header part\b|exceeded with url\b)[\s:]*[^\s:].*", re.DOTALL | re.IGNORECASE)
+                     r"|header part\b|exceeded with url\b|auth=(?=\())[\s:]*[^\s:].*", re.DOTALL | re.IGNORECASE)
 
 
 def _strip_url(m: "re.Match[str]") -> str:
@@ -375,8 +376,8 @@ def _without_quotes(text: str) -> str:
 
 def redact_http_client(text: str) -> str:
     """The text with every URL cut to its scheme and host, every httpcore header list replaced by
-    ``[headers]``, an exception by its class, and a header the client refused by ``[redacted]``. The line
-    ends at the last two. Pure; text with none of them comes back unchanged. The header list goes
+    ``[headers]``, an exception by its class, and a header the client refused or the credential of a proxy by
+    ``[redacted]``. The line ends at the last three. Pure; text with none of them comes back unchanged. The header list goes
     first: a URL inside it would otherwise take the end of the list with it."""
     return _without_quotes(_URL_TAIL.sub(_strip_url, _HEADER_LIST.sub("[headers]", text)))
 

@@ -12,8 +12,10 @@ import hashlib
 import io
 import logging
 import pathlib
+import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -319,6 +321,31 @@ def test_a_header_the_client_refused_does_not_reach_a_record(bare, caplog):
     assert not [r for r in records if KEY in _everything(r)]
 
 
+def test_the_credential_of_a_socks_proxy_does_not_reach_a_record(bare, caplog, monkeypatch):
+    """The real ``httpcore`` proxy over loopback, up to the line it writes before the handshake."""
+    for name in ("socksio", "socksio.socks5"):          # an optional package, not used before that line
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    proxies = pytest.importorskip("httpcore._sync.socks_proxy")
+    caplog.set_level(logging.DEBUG, logger="httpcore.socks")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def get() -> "list[str]":
+        caplog.clear()
+        with proxies.SOCKSProxy(proxy_url=f"socks5://127.0.0.1:{server.server_address[1]}",
+                                proxy_auth=("user", KEY)) as proxy, pytest.raises(AttributeError):
+            proxy.request("GET", "http://files.example.invalid/")
+        return [_everything(r) for r in caplog.records if "setup_socks5_connection.started" in r.getMessage()]
+    try:
+        assert KEY in "".join(get())
+        install_http_client_redaction()
+        (line,) = get()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert KEY not in line and "auth= [redacted]" in line and "host='files.example.invalid'" in line
+
+
 @pytest.mark.parametrize("text,expected", [
     # httpcore's `.failed` line, whatever the class is called
     (f"x.failed exception=LocalProtocolError(LocalProtocolError(\"Illegal header value b'{KEY}'\"))",
@@ -344,6 +371,9 @@ def test_a_header_the_client_refused_does_not_reach_a_record(bare, caplog):
     # a header list that names an error is still a header list
     (f"return_value=(302, [(b'X-A', b'{KEY} OddError: x'), (b'X-B', b'y')])",
      "return_value=(302, [headers])"),
+    # the credential of a proxy, and a proxy with none
+    (f"x.started port=1 auth=(b'user', b'{KEY}') timeout=5", "x.started port=1 auth= [redacted]"),
+    ("x.started port=1 auth=None", "x.started port=1 auth=None"),
     # and what reads as before
     ("connect_tcp.failed exception=", "connect_tcp.failed exception="),
     ("Error 5, Timeout(5), an Exception", "Error 5, Timeout(5), an Exception"),
