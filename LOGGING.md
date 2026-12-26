@@ -55,7 +55,8 @@ fail, so it writes its own ERROR. All of it happens only when the host calls it.
 every query value the host did not name in `keep_query`, and the path segments its table names), and
 one that cannot be rewritten, or that would not format, reads a fixed text with nothing of the original:
 `access line [redacted]`, `HTTP client line [redacted]` or `memory library line [redacted]`. Count those
-to know how often it happens. Through uvicorn's own access formatter the first one reads
+to know how often it happens. A line of the server's own five args keeps the status after the fixed text
+(`access line [redacted] 502`), and through uvicorn's own access formatter it reads
 `[redacted] - "[redacted] [redacted] HTTP/[redacted]"` and the status. A failure of the HTTP client keeps
 the class of the exception and nothing of its text.
 

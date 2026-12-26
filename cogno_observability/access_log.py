@@ -102,8 +102,8 @@ RATE_LIMIT_LOGGER = "cogno_sync.asgi"
 ACCESS_LINE_UNREADABLE = "access line [redacted]"
 
 #: The same line for a record with uvicorn's five args: ``AccessFormatter`` unpacks five of them, so
-#: they stay five, and the format writes none.
-_ACCESS_LINE_OF_FIVE = "%.0s" * 5 + ACCESS_LINE_UNREADABLE
+#: they stay five, and the format writes the last one, the status.
+_ACCESS_LINE_OF_FIVE = "%.0s" * 4 + ACCESS_LINE_UNREADABLE + " %d"
 
 #: What a query value reads when no row names its parameter and the host did not ask to keep it.
 QUERY_VALUE_MASKED = "[redacted]"
@@ -266,7 +266,7 @@ class AccessLogRedaction(logging.Filter):
         **It fails CLOSED.** When the rewrite raises, when the args are neither a tuple nor a mapping,
         and when the rewritten record does not format, the line reads :data:`ACCESS_LINE_UNREADABLE`:
         passed on, ``logging``'s ``handleError`` would print its text to stderr. Of uvicorn's five args
-        only the status stays."""
+        only the status stays, after the fixed text (0 when it is not one)."""
         try:
             if record.args:
                 record.args = _each_arg(record.args, lambda a: _clean_arg(a, self.redact))
@@ -281,9 +281,10 @@ class AccessLogRedaction(logging.Filter):
     def _close(record: logging.LogRecord) -> None:
         if not (isinstance(record.args, tuple) and len(record.args) == 5):
             return _fail_closed(record, ACCESS_LINE_UNREADABLE)
-        status = record.args[4]
-        known = type(status) is int and 100 <= status <= 599
-        _fail_closed(record, _ACCESS_LINE_OF_FIVE, ("[redacted]",) * 4 + (status if known else 0,))
+        status: Any = record.args[4]
+        # `http.HTTPStatus` is an int too; `type`, since `isinstance` asks a lazy object for its class
+        known = issubclass(type(status), int) and 100 <= status <= 599
+        _fail_closed(record, _ACCESS_LINE_OF_FIVE, ("[redacted]",) * 4 + (int(status) if known else 0,))
 
 
 class _SafeDefault(AccessLogRedaction):

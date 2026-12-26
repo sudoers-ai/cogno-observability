@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import types
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -536,6 +537,14 @@ class _Rendered:
         return self._text
 
 
+class _Lazy:
+    """A lazy object of a web framework, outside the request it belongs to."""
+
+    @property
+    def __class__(self):
+        raise RuntimeError("no request here")
+
+
 def _with(record: logging.LogRecord, **attributes) -> logging.LogRecord:
     vars(record).update(attributes)
     return record
@@ -594,13 +603,15 @@ def test_the_fixed_line_has_no_exception_no_stack_and_no_extra_of_the_original(r
 
 
 @pytest.mark.parametrize("status,shown", [(404, "404 Not Found"), (4155550100, "0 "), (_Rendered(KEY), "0 "),
-                                          (True, "0 ")])
+                                          (True, "0 "), (HTTPStatus.BAD_GATEWAY, "502 Bad Gateway"),
+                                          pytest.param(_Lazy(), "0 ", id="lazy")])
 def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch, status, shown):
     redaction = AccessLogRedaction(ROUTES)
     monkeypatch.setattr(redaction, "redact", lambda text: 1 / 0)
     record = _record('%s - "%s %s HTTP/%s" %s', ("127.0.0.1:1", "GET", f"/hook/{KEY}", "1.1", status))
     assert redaction.filter(record) is True and KEY not in _everything(record)
-    assert record.getMessage() == ACCESS_LINE_UNREADABLE and len(record.args) == 5
+    assert record.getMessage() == f"{ACCESS_LINE_UNREADABLE} {shown.split()[0]}" and len(record.args) == 5
+    assert type(record.args[4]) is int
     formatter = pytest.importorskip("uvicorn.logging").AccessFormatter(
         '%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
     assert formatter.format(record) == f'[redacted] - "[redacted] [redacted] HTTP/[redacted]" {shown}'
