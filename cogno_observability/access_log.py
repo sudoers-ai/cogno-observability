@@ -12,9 +12,10 @@ value that must not reach a log, the one store a deletion request does not reach
   may be a person's name) (:class:`MemoryLibraryRedaction`).
 
 Each is a LOGGER filter and not a handler's: it holds whatever the level is and whatever handler a
-deployment adds later. A filter never drops a record and never raises. The two that rewrite a line
-they did not shape (the client's and the memory library's) **fail closed**: a line they cannot
-rewrite keeps a fixed message and no args.
+deployment adds later. A filter never drops a record and never raises. All three **fail closed**: a
+line one of them cannot rewrite, or that could not be formatted afterwards, becomes a fixed text, with
+nothing of what it said, of its exception or of its extras. The fixed text is how a failure is seen
+and counted.
 
 **What is a parameter.** The table of routes and the names of the query parameters worth reading are
 the host's, because the routes are; with neither, no query value is written. The digest that
@@ -30,10 +31,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping, Optional, Tuple, Union
 from urllib.parse import unquote_plus
 
-__all__ = ["ACCESS_LOGGER", "Digest", "HTTP_CLIENT_LINE_UNREADABLE", "HTTP_CLIENT_LOGGERS",
-           "MEMORY_LIBRARY_LINE_UNREADABLE", "MEMORY_LIBRARY_LOGGERS", "QUERY_VALUE_MASKED",
-           "RATE_LIMIT_LOGGER", "SERVER_LOGGERS", "WEBSOCKET_LOGGER", "AccessLogRedaction",
-           "HttpClientRedaction", "MemoryLibraryRedaction", "SecretRoute",
+__all__ = ["ACCESS_LINE_UNREADABLE", "ACCESS_LOGGER", "Digest", "HTTP_CLIENT_LINE_UNREADABLE",
+           "HTTP_CLIENT_LOGGERS", "MEMORY_LIBRARY_LINE_UNREADABLE", "MEMORY_LIBRARY_LOGGERS",
+           "QUERY_VALUE_MASKED", "RATE_LIMIT_LOGGER", "SERVER_LOGGERS", "WEBSOCKET_LOGGER",
+           "AccessLogRedaction", "HttpClientRedaction", "MemoryLibraryRedaction", "SecretRoute",
            "ensure_access_log_redaction", "install_access_log_redaction",
            "install_http_client_redaction", "install_memory_library_redaction",
            "redact_http_client", "redact_memory_library"]
@@ -46,10 +47,37 @@ Digest = Callable[[str], str]
 
 def _each_arg(args: Any, clean: "Callable[[object], object]") -> Any:
     """``record.args`` with ``clean`` applied to every value, in the shape it came in: a tuple, or the
-    mapping of a ``%(name)s`` format (``logging`` stores a single mapping as the args themselves)."""
+    mapping of a ``%(name)s`` format (``logging`` stores a single mapping as the args themselves).
+    Raises on any other shape: args nobody read are not args with nothing to mask."""
     if isinstance(args, Mapping):
         return {name: clean(value) for name, value in args.items()}
-    return tuple(clean(value) for value in args) if isinstance(args, tuple) else args
+    if isinstance(args, tuple):
+        return tuple(clean(value) for value in args)
+    raise TypeError("the args of a record are a tuple or a mapping")
+
+
+def _clean_arg(value: object, redact: "Callable[[str], str]") -> object:
+    """``value`` as a line would write it, redacted, when that changes it, and ``value`` itself when it
+    does not. A number stays a number, for ``%d``."""
+    if isinstance(value, (int, float)):
+        return value
+    rendered = str(value)
+    cleaned = redact(rendered)
+    return cleaned if cleaned != rendered else value
+
+
+#: The attributes every record has. Any other was put there by ``extra=`` or by a record factory.
+_RECORD_FIELDS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+
+
+def _fail_closed(record: logging.LogRecord, line: str, args: "tuple[object, ...]" = ()) -> None:
+    """The record as ``line`` and nothing of what it said: not its args, its exception or its stack. An
+    extra keeps its name, which a handler's format may ask for, and loses its value."""
+    record.msg, record.args = line, args
+    record.exc_info = record.exc_text = record.stack_info = None
+    for name in [n for n in vars(record) if n not in _RECORD_FIELDS]:
+        if not isinstance(getattr(record, name), (int, float)):
+            setattr(record, name, "[redacted]")
 
 
 # ── the SERVER's access line ─────────────────────────────────────────────────────────────────
@@ -68,6 +96,13 @@ SERVER_LOGGERS: Tuple[str, ...] = (ACCESS_LOGGER, WEBSOCKET_LOGGER)
 #: 429, outside the access logger. A host whose limited prefix holds a secret route installs the
 #: redaction here too.
 RATE_LIMIT_LOGGER = "cogno_sync.asgi"
+
+#: What a line of the server reads when it could not be rewritten.
+ACCESS_LINE_UNREADABLE = "access line [redacted]"
+
+#: The same line for a record with uvicorn's five args: ``AccessFormatter`` unpacks five of them, so
+#: they stay five, and the format writes none.
+_ACCESS_LINE_OF_FIVE = "%.0s" * 5 + ACCESS_LINE_UNREADABLE
 
 #: What a query value reads when no row names its parameter and the host did not ask to keep it.
 QUERY_VALUE_MASKED = "[redacted]"
@@ -217,16 +252,29 @@ class AccessLogRedaction(logging.Filter):
         """Rewrites the record. uvicorn passes the path in ``args`` and its formatter unpacks five of
         them, so the args keep their shape (:func:`_each_arg`). ``msg`` is rewritten only when there
         are no ``args``: rewriting a format string could take a placeholder out of it, and the record
-        would then fail to format."""
+        would then fail to format.
+
+        **It fails CLOSED.** When the rewrite raises, when the args are neither a tuple nor a mapping,
+        and when the rewritten record does not format, the line reads :data:`ACCESS_LINE_UNREADABLE`:
+        passed on, ``logging``'s ``handleError`` would print its text to stderr. Of uvicorn's five args
+        only the status stays."""
         try:
             if record.args:
-                record.args = _each_arg(
-                    record.args, lambda a: self.redact(a) if isinstance(a, str) else a)
-            elif isinstance(record.msg, str):
-                record.msg = self.redact(record.msg)
+                record.args = _each_arg(record.args, lambda a: _clean_arg(a, self.redact))
+            else:
+                record.msg = _clean_arg(record.msg, self.redact)
+            record.getMessage()
         except Exception:  # noqa: BLE001 — a redactor must never cost the process its log
-            return True
+            self._close(record)
         return True
+
+    @staticmethod
+    def _close(record: logging.LogRecord) -> None:
+        if not (isinstance(record.args, tuple) and len(record.args) == 5):
+            return _fail_closed(record, ACCESS_LINE_UNREADABLE)
+        status = record.args[4]
+        known = type(status) is int and 100 <= status <= 599
+        _fail_closed(record, _ACCESS_LINE_OF_FIVE, ("[redacted]",) * 4 + (status if known else 0,))
 
 
 class _SafeDefault(AccessLogRedaction):
@@ -312,28 +360,20 @@ class HttpClientRedaction(logging.Filter):
     replaced only when its rendering changes, so a number stays a number for ``%d``. Never drops a
     record and never raises.
 
-    **It fails CLOSED.** When the rewrite raises (an arg whose ``str()`` raises), the record keeps a
-    FIXED message and no args: passing the original args on would let the handler's ``handleError``
-    print them (and the URL in them) to stderr when it, too, fails to format."""
+    **It fails CLOSED.** When the rewrite raises (an arg whose ``str()`` raises) or its result does not
+    format, the record keeps a FIXED message and no args: passing the original args on would let the
+    handler's ``handleError`` print them (and the URL in them) to stderr when it, too, fails to format."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             if isinstance(record.msg, str):
                 record.msg = redact_http_client(record.msg)
             if record.args:
-                record.args = _each_arg(record.args, self._clean)
+                record.args = _each_arg(record.args, lambda a: _clean_arg(a, redact_http_client))
+            record.getMessage()
         except Exception:  # noqa: BLE001 — a redactor must never cost the process its log
-            record.msg, record.args = HTTP_CLIENT_LINE_UNREADABLE, ()
-            return True
+            _fail_closed(record, HTTP_CLIENT_LINE_UNREADABLE)
         return True
-
-    @staticmethod
-    def _clean(value: object) -> object:
-        if isinstance(value, (int, float)):
-            return value
-        rendered = str(value)
-        cleaned = redact_http_client(rendered)
-        return cleaned if cleaned != rendered else value
 
 
 def install_http_client_redaction(loggers: Iterable[str] = HTTP_CLIENT_LOGGERS) -> None:
@@ -413,8 +453,9 @@ class MemoryLibraryRedaction(logging.Filter):
             args = record.args if isinstance(record.args, tuple) else (record.args,)
             record.msg, record.args = redact_memory_library(
                 str(record.msg), args if record.args else (), self.digest)
+            record.getMessage()
         except Exception:  # noqa: BLE001 — a redactor must never cost the process its log
-            record.msg, record.args = MEMORY_LIBRARY_LINE_UNREADABLE, ()
+            _fail_closed(record, MEMORY_LIBRARY_LINE_UNREADABLE)
         return True
 
 

@@ -69,6 +69,15 @@
 - `metrics_record_failed` writes the class of the error (`error_class`), like every other line of the
   package.
 
+### Security
+
+- **A line `access_log` cannot rewrite is no longer emitted.** The server's went on as it was, with the
+  secret in it, when the rewrite raised or its args were neither a tuple nor a mapping, and a line that did
+  not format was printed whole to stderr by `logging`. It is now a fixed text, `access line [redacted]`
+  (`ACCESS_LINE_UNREADABLE`), and so are such lines of the HTTP client and of the memory library, under their
+  own fixed texts. A fixed line has nothing of the original: no argument, exception, stack or text of an
+  extra. An argument that is not text is masked as the line would write it.
+
 ## 0.1.2 — 2026-12-10
 
 ### Added

@@ -19,7 +19,8 @@ import httpx
 import pytest
 
 from cogno_observability import access_log as AL
-from cogno_observability.access_log import (ACCESS_LOGGER, HTTP_CLIENT_LINE_UNREADABLE,
+from cogno_observability.access_log import (ACCESS_LINE_UNREADABLE, ACCESS_LOGGER,
+                                            HTTP_CLIENT_LINE_UNREADABLE,
                                             HTTP_CLIENT_LOGGERS, MEMORY_LIBRARY_LINE_UNREADABLE,
                                             MEMORY_LIBRARY_LOGGERS, RATE_LIMIT_LOGGER,
                                             SERVER_LOGGERS, WEBSOCKET_LOGGER, AccessLogRedaction,
@@ -37,6 +38,7 @@ TOKEN = "SENTINELtoken55091"
 CODE = "4/SENTINELcode-4471"
 STATE = "SENTINELstate.c3lu"
 VERIFY = "SENTINELverify-9"
+LABEL = "Zorbina Quexada"
 
 ROUTES = (
     SecretRoute("/preview/{token}", path=("token",)),
@@ -290,7 +292,6 @@ def test_no_header_value_reaches_a_record(bare, caplog):
 
 
 SCOPE = f"acme:{PERSON}"
-LABEL = "Zorbina Quexada"
 
 
 def _memory_line(caplog, fmt: str, *args) -> logging.LogRecord:
@@ -374,8 +375,8 @@ def test_a_finished_message_is_rewritten_and_a_format_string_with_args_never_is(
     assert REDACTION.filter(fmt) and fmt.msg == "/hook/%s %d" and fmt.getMessage() == "/hook/k 7"
 
 
-def test_a_redaction_that_raises_costs_the_process_nothing(monkeypatch):
-    """The filter ASKED for the rewrite, it raised, and the record goes on whole; the next line is
+def test_a_redaction_that_raises_keeps_nothing_of_the_line_and_costs_the_process_nothing(monkeypatch):
+    """The filter ASKED for the rewrite, it raised, and the record is the fixed line; the next line is
     rewritten as if nothing had happened."""
     redaction, asked = AccessLogRedaction(ROUTES), []
 
@@ -384,13 +385,92 @@ def test_a_redaction_that_raises_costs_the_process_nothing(monkeypatch):
         raise ZeroDivisionError
     with monkeypatch.context() as broken:
         broken.setattr(redaction, "redact", raising)
-        for record, first in ((_record("%s %d", ("x", 7)), "x"), (_record("done", None), "done"),
-                              (_record("%(a)s", ({"a": "y"},)), "y")):
-            said = record.getMessage()
-            assert redaction.filter(record) is True and record.getMessage() == said
-            assert asked.pop() == first and asked == []
+        for record in (_record("%s %d", (KEY, 7)), _record(KEY, None), _record("%(a)s", ({"a": KEY},))):
+            assert KEY in record.getMessage()
+            assert redaction.filter(record) is True and asked.pop() == KEY and asked == []
+            assert (record.getMessage(), record.args) == (ACCESS_LINE_UNREADABLE, ())
     after = _record("%s %d", (f"/hook/{KEY}", 7))
     assert redaction.filter(after) is True and after.args == ("/hook/[key]", 7)
+
+
+class _Rendered:
+    """A value that is not text and writes a secret when a line is formatted."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def __str__(self) -> str:
+        return self._text
+
+
+def _with(record: logging.LogRecord, **attributes) -> logging.LogRecord:
+    vars(record).update(attributes)
+    return record
+
+
+@pytest.mark.parametrize("record", [
+    _with(_record("%s", None), args=[f"/hook/{KEY}"]),                  # neither a tuple nor a mapping
+    _with(_record("%s", None), args=f"/hook/{KEY}"),
+    _record(f"/hook/{KEY} %s %s", ("one",)),                            # too few
+    _record(f"/hook/{KEY}", ("one", "two")),                            # too many
+    _record(f"/hook/{KEY} %d", ("word",)),                              # not a number
+    _record(f"/hook/{KEY} %s 100%", ("one",)),                         # a format cut short
+    _record(f"/hook/{KEY} %(gone)s", ({"path": "/a"},)),                # a name nobody passed
+], ids=["a_list", "a_text", "too_few", "too_many", "not_a_number", "cut_short", "no_such_name"])
+@pytest.mark.parametrize("redaction,line", [
+    (AccessLogRedaction(ROUTES), ACCESS_LINE_UNREADABLE),
+    (HttpClientRedaction(), HTTP_CLIENT_LINE_UNREADABLE)], ids=["server", "client"])
+def test_a_line_that_does_not_format_is_the_fixed_one_on_every_output(capsys, redaction, line, record):
+    record = logging.makeLogRecord(dict(vars(record)))
+    assert KEY in f"{record.msg} {record.args}"
+    stream = io.StringIO()
+    assert redaction.filter(record) is True
+    logging.StreamHandler(stream).handle(record)
+    assert stream.getvalue() == line + "\n" and capsys.readouterr().err == ""
+    assert (record.args, KEY in _everything(record)) == ((), False)
+
+
+def test_a_memory_line_that_does_not_format_is_the_fixed_one():
+    record = _record(f"{LABEL} %d", ("word",))
+    assert MemoryLibraryRedaction(digest).filter(record) is True
+    assert (record.getMessage(), record.args) == (MEMORY_LIBRARY_LINE_UNREADABLE, ())
+
+
+def test_a_value_that_is_not_text_is_masked_as_the_line_would_write_it():
+    record = _record("%s %s %d", (_Rendered(f"/hook/{KEY}"), f"/hook/{KEY}".encode(), 7))
+    assert REDACTION.filter(record) and record.args == ("/hook/[key]", "b'/hook/[key]", 7)
+    record = _record(_Rendered(f"GET /hook/{KEY}?a=1"), None)
+    assert REDACTION.filter(record) and record.msg == "GET /hook/[key]?a=1"
+    kept = _Rendered("/health")
+    record = _record("%s", (kept,))
+    assert REDACTION.filter(record) and record.args == (kept,)
+
+
+@pytest.mark.parametrize("redaction,line", [
+    (AccessLogRedaction(ROUTES), ACCESS_LINE_UNREADABLE),
+    (HttpClientRedaction(), HTTP_CLIENT_LINE_UNREADABLE),
+    (MemoryLibraryRedaction(digest), MEMORY_LIBRARY_LINE_UNREADABLE)], ids=["server", "client", "memory"])
+def test_the_fixed_line_has_no_exception_no_stack_and_no_extra_of_the_original(redaction, line):
+    error = ValueError(KEY)
+    record = _with(_record("scope=%s %s", (KEY,)), exc_info=(ValueError, error, None), exc_text=KEY,
+                   stack_info=KEY, color_message=f"{KEY} %s", held=7)
+    assert redaction.filter(record) is True and KEY not in _everything(record)
+    # the names stay: the format of a handler may ask for them
+    said = logging.Formatter("%(message)s|%(color_message)s|%(held)d").format(record)
+    assert said == f"{line}|[redacted]|7"
+
+
+@pytest.mark.parametrize("status,shown", [(404, "404 Not Found"), (4155550100, "0 "), (_Rendered(KEY), "0 "),
+                                          (True, "0 ")])
+def test_the_fixed_line_still_goes_through_the_servers_own_formatter(monkeypatch, status, shown):
+    redaction = AccessLogRedaction(ROUTES)
+    monkeypatch.setattr(redaction, "redact", lambda text: 1 / 0)
+    record = _record('%s - "%s %s HTTP/%s" %s', ("127.0.0.1:1", "GET", f"/hook/{KEY}", "1.1", status))
+    assert redaction.filter(record) is True and KEY not in _everything(record)
+    assert record.getMessage() == ACCESS_LINE_UNREADABLE and len(record.args) == 5
+    formatter = pytest.importorskip("uvicorn.logging").AccessFormatter(
+        '%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False)
+    assert formatter.format(record) == f'[redacted] - "[redacted] [redacted] HTTP/[redacted]" {shown}'
 
 
 def test_it_is_installed_once_per_table_and_two_tables_both_mask(bare):
@@ -564,7 +644,8 @@ def test_the_loggers_are_the_ones_the_libraries_write_on():
         "cogno_engram.postgres", "cogno_engram.reranker", "cogno_engram.write_loss")
 
 
-def test_the_two_fixed_lines_say_which_library_and_nothing_else():
+def test_the_fixed_lines_say_which_library_and_nothing_else():
+    assert ACCESS_LINE_UNREADABLE == "access line [redacted]"
     assert HTTP_CLIENT_LINE_UNREADABLE == "HTTP client line [redacted]"
     assert MEMORY_LIBRARY_LINE_UNREADABLE == "memory library line [redacted]"
 
