@@ -10,7 +10,7 @@ database and holds no default recipient.
 
 | Piece | What it is |
 | --- | --- |
-| `Condition` | one declared condition: what happened, who acts, in which languages, where it is raised, and the words of its evidence |
+| `Condition` | one declared condition: what happened, who acts, in which languages, where it is raised, the words of its evidence, and the remedy of each reason when it has several |
 | `Alerts` | the one emission point: a latch per condition and company, the sinks, then the deliveries |
 | `AlertTexts` | the message a person reads |
 | `TelegramAlertDelivery` | one carrier: one bot, one chat |
@@ -64,6 +64,43 @@ A client the host builds on another library logs under another name: call
 * The evidence (`detail`) is never in the message a person reads.
 * A delivery counts as accepted only when it answers `True`. Accepted means the carrier took it, not that
   somebody read it.
+
+## A remedy for each reason
+
+One condition may have several causes, and a remedy for each. Declare them in `Condition.by_reason`, and name
+the reasons that fired in the evidence, as `error=<reason>` or `error=<reason>,<reason>`:
+
+```python
+Condition("export_stopped", detected_at=("worker:export",), words=("files",),
+          what={"en": "The nightly export did not run."}, who_acts={"en": "Look at the export's settings."},
+          by_reason={"disk_full": {"en": "Free some space on the disk."},
+                     "key_expired": {"en": "Save a new key."}})
+```
+
+| The evidence | What the message says after what happened |
+| --- | --- |
+| `error=disk_full files=3` | → Free some space on the disk. |
+| `error=key_expired,disk_full` | → Save a new key. → Free some space on the disk. (a line each) |
+| `error=disk_full,disk_full` | → Free some space on the disk. (once) |
+| `error=other`, `files=3`, or nothing | → Look at the export's settings. |
+| `error=other,disk_full` | → Free some space on the disk. |
+
+* The page, the message of the operator and the `ops_alert` line tell the same remedies. The texts are the
+  host's, and nothing of the evidence is in them.
+* A reason is a declared word, so it need not be repeated in `words`. One that is not written like a word, that
+  has no text, or that is called `undeclared` is refused when the condition is built.
+* **An alert with a reason that has no remedy still leaves**, and is one line that can be counted:
+  `ops_alert_reason_unknown`, with `reason=undeclared`, or `reason=missing` when the evidence named none. It
+  tells the remedies of its other reasons, and `who_acts` when none of them has one. One line per alert that
+  `Alerts` raised, and none inside the wait.
+* The evidence has 200 characters at most, and a list of reasons that does not fit goes whole: the alert then
+  reads as one that named none. Keep the names short. `AlertTexts.max_chars` cuts the end of a message, so
+  leave room for as many remedies as may be told together.
+* **The waits do not know the reason.** The same condition with another reason, for the same company and inside
+  `cooldown_s`, is the same alert. The pager's page, which stands for every company, tells the remedy of the
+  alert that was taken; one it held for another reason is in its line, in the sinks and in the message of its
+  own operator. Where two reasons must never hold each other, declare two conditions.
+* A condition without `by_reason` tells `who_acts`, whatever its evidence names.
 
 ## What an alert may say it saw
 

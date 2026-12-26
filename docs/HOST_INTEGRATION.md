@@ -329,6 +329,11 @@ alerts = Alerts(CONDITIONS, deployment_id=PLATFORM_ID, cooldown_s=1800,
 * `detail` keeps the words its condition declares (`Condition.words`) and the numbers they name: `queued=1200`, not
   `1200`. The rest is one fixed word. Do not turn on `verbatim_detail`. Declare the `words` and the
   `subjects` of each `Target` too.
+* A condition with several causes takes a remedy for each in `Condition.by_reason`, and the caller names the ones
+  that fired: `detail="error=disk_full files=3"`. The message tells `who_acts` when none of them has a remedy
+  there, and an alert with a reason that has none is a line to count, `ops_alert_reason_unknown`: watch for it
+  after you add a reason to the code that detects it. An `AlertTexts.max_chars` of yours must fit the remedies
+  that may be told together.
 * `tenant_id` is one company, or `alerts.deployment_id`. An empty one is refused, with a line.
 * `within_s` is the most a caller waits, 10 seconds by default. Half of it is the pager's, so its `timeout_s`, which
   is the whole time of one page, stays below 5: at 2.5, whoever waited for a page that hung has time for another.

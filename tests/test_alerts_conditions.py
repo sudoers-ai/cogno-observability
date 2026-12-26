@@ -422,3 +422,21 @@ def test_a_transport_that_cannot_be_built_never_stops_the_process(caplog):
 
 def test_the_frames_of_the_fixture_cover_both_languages():
     assert set(FRAMES) == {"en", "fr"}
+
+
+# ── a condition with one remedy ─────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("detail", ["", "n=3", "error=ValueError", "error=gas,ValueError n=3", "error=other",
+                                    "somebody's words"])
+async def test_without_reasons_every_byte_is_the_one_of_before(detail, caplog):
+    """A condition that declares no remedy by reason tells its own, whatever its evidence names."""
+    kiln = CONDITIONS["kiln_cold"]
+    assert kiln.words == {"n", "error", "ValueError", "gas"}
+    one = Alert("kiln_cold", detail, "t1", words=kiln.words)
+    assert TEXTS.render(one, "en", tenant_name="Clay & Co") == (
+        "Pottery · Clay & Co\nThe kiln went cold.\n→ Light it again.")
+    assert TEXTS.render(one, "fr", shared=True) == (
+        "Poterie · une ou plusieurs entreprises\nLe four est froid.\n→ Rallumez-le.")
+    await Alerts(CONDITIONS, deployment_id=BOX, cooldown_s=60, sinks=[LoggingAlertSink(CONDITIONS)]).raise_alert(
+        "kiln_cold", tenant_id="t1", detail=detail)
+    assert [r.getMessage() for r in caplog.records] == [
+        f"event=ops_alert kind=kiln_cold tenant=- detail={one.detail} — Light it again."]

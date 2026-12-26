@@ -8,7 +8,9 @@ progress, holds it for a bounded time only, and never raises: every caller is al
 handler.
 
 **The conditions are the deployment's.** A table of :class:`Condition` is passed in: what happened,
-who has to act, and in which languages. An alert whose remedy nobody wrote down is a notification.
+who has to act, and in which languages. An alert whose remedy nobody wrote down is a notification. A
+condition with several causes may have a remedy for each (:attr:`Condition.by_reason`), and the alert then
+tells the one of the reason that fired.
 
 **An alert is about somebody.** ``tenant_id`` is one company, or the id the deployment reserved for
 itself (``deployment_id``). An empty or blank one is a caller that does not know, and it is refused and
@@ -38,7 +40,7 @@ import logging
 import re
 import time
 from dataclasses import InitVar, dataclass, field
-from typing import (Any, Callable, Collection, Mapping, Optional, Protocol, Sequence, Tuple,
+from typing import (Any, Callable, Collection, List, Mapping, Optional, Protocol, Sequence, Tuple,
                     runtime_checkable)
 
 from cogno_observability.access_log import Digest
@@ -58,6 +60,9 @@ log = logging.getLogger(__name__)
 
 _KIND = re.compile(r"[^a-z0-9_]+")
 _FIELD = re.compile(r"\{([a-z_]+)\}")
+#: The name the evidence gives its reasons under, and how they are written there.
+_REASON = "error"
+_REASONS = re.compile(rf"(?:^|\s){_REASON}=(\S+)")
 
 
 # ── small shared pieces ─────────────────────────────────────────────────────────────────────
@@ -134,7 +139,13 @@ class Condition:
     ``what`` and ``who_acts`` are read by a PERSON, so each is ``{language: text}``. ``detected_at``
     names the places that raise it: a condition nobody detects is a wish, and is refused. ``words`` is
     the whole vocabulary of its evidence (``("queued", "state", "stuck")`` for ``queued=3 state=stuck``);
-    without one an alert of this kind carries one small number at most."""
+    without one an alert of this kind carries one small number at most.
+
+    ``by_reason`` is ``{reason: {language: text}}``, for a condition with several causes and a remedy for
+    each. An alert names its reasons in its evidence, ``error=<reason>`` or ``error=<reason>,<reason>``, and
+    tells the remedy of each one that is declared here, in that order; when there is none it tells
+    ``who_acts``. A reason is a word of the evidence and need not be repeated in ``words``. One that is not
+    written like a word, or that has no text, is refused."""
 
     kind: str
     what: "Mapping[str, str]"
@@ -142,9 +153,12 @@ class Condition:
     detected_at: "Tuple[str, ...]"
     default_language: str = "en"
     words: "Collection[str]" = ()
+    by_reason: "Mapping[str, Mapping[str, str]]" = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "words", declared_words(self.words))
+        object.__setattr__(self, "by_reason", _remedies(self.by_reason))
+        reasons = (_REASON, *self.by_reason) if self.by_reason else ()
+        object.__setattr__(self, "words", declared_words(self.words) | declared_words(reasons))
         if not self.detected_at:
             raise ValueError("a condition nobody detects is a wish")
         if self.kind != kind_name(self.kind):
@@ -155,6 +169,37 @@ class Condition:
 
     def who_acts_in(self, language: str) -> str:
         return str(pick(self.who_acts, language, self.default_language))
+
+    def remedies_in(self, language: str, detail: str = "") -> "List[str]":
+        """What to do, for an alert with this evidence: the text of each reason that ``detail`` names and
+        ``by_reason`` declares, each once, or ``who_acts``. Never empty, and nothing of ``detail`` is in it."""
+        told = dict.fromkeys(str(pick(self.by_reason[reason], language, self.default_language))
+                             for reason in _reasons_of(detail) if reason in self.by_reason)
+        return list(told) or [self.who_acts_in(language)]
+
+    def unknown_reason(self, detail: str = "") -> str:
+        """Why an alert with this evidence lacks a remedy of its own: ``missing`` when it names no reason,
+        ``undeclared`` when it names one that ``by_reason`` has not. ``""`` when it lacks none, and for a
+        condition that has one remedy whatever the reason."""
+        reasons = _reasons_of(detail)
+        if not self.by_reason or (reasons and all(reason in self.by_reason for reason in reasons)):
+            return ""
+        return UNDECLARED if reasons else "missing"
+
+
+def _remedies(by_reason: Any) -> "Mapping[str, Mapping[str, str]]":
+    """``by_reason``, checked and copied: what was declared is what is told."""
+    if not isinstance(by_reason, Mapping) or UNDECLARED in by_reason or not all(
+            isinstance(texts, Mapping) and any(texts.values()) for texts in by_reason.values()):
+        raise ValueError("by_reason: {reason: {language: text}}, with a text for each reason, and no "
+                         f"reason named {UNDECLARED!r}")
+    return {reason: dict(texts) for reason, texts in by_reason.items()}
+
+
+def _reasons_of(detail: Any) -> "List[str]":
+    """The reasons an evidence names. Total."""
+    found = _REASONS.search(detail) if issubclass(type(detail), str) else None
+    return [reason for reason in found[1].split(",") if reason] if found else []
 
 
 @dataclass(frozen=True)
@@ -197,8 +242,9 @@ class AlertFrame:
 class AlertTexts:
     """The message a person reads: the conditions' table, the frames, and what the platform is called.
 
-    Simple words in the reader's language: what happened, then the remedy. It carries no event name, no
-    internal id and no ``detail``: those are for the log line. A company whose name is not known is
+    Simple words in the reader's language: what happened, then the remedy, or one line for each reason that
+    has its own (``Condition.by_reason``). It carries no event name, no internal id and no ``detail``, which
+    only chooses the remedies: those are for the log line. A company whose name is not known is
     "this company" and never its id, and a message for several is about "one or more companies".
     ``max_chars`` is the carrier's own limit unless a shorter one is given."""
 
@@ -237,8 +283,9 @@ class AlertTexts:
         if condition is None:
             lines.append(frame.unknown)
         else:
-            lines += [condition.what_in(language),
-                      fill(frame.remedy, who_acts=condition.who_acts_in(language))]
+            lines.append(condition.what_in(language))
+            lines += [fill(frame.remedy, who_acts=remedy)
+                      for remedy in condition.remedies_in(language, getattr(alert, "detail", ""))]
         return "\n".join(lines)[:self.max_chars]
 
 
@@ -294,7 +341,8 @@ class LoggingAlertSink:
         self._log.warning("event=ops_alert kind=%s tenant=%s detail=%s — %s",
                           declared_name(alert.kind, self._conditions),
                           shown(self._digest, alert.tenant_id), alert.detail,
-                          condition.who_acts_in(self._language) if condition is not None else "")
+                          " ".join(condition.remedies_in(self._language, alert.detail))
+                          if condition is not None else "")
 
 
 class AuditAlertSink:
@@ -385,9 +433,10 @@ class Alerts:
 
         ``tenant_id`` is required: an alert is about one company or about the deployment, and the caller
         says which. An empty or blank one is REFUSED, with a line: nothing is written or sent under
-        nobody's name. ``detail`` keeps the condition's own words and the numbers they name. A kind no table
-        declares is raised all the same, under a digest of its name, and said: losing the signal is the
-        failure this exists to remove."""
+        nobody's name. ``detail`` keeps the condition's own words and the numbers they name. A reason with no
+        remedy in ``Condition.by_reason`` is said, and the condition's own remedy is told when none has one. A
+        kind no table declares is raised all the same, under a digest of its name, and said: losing the signal
+        is the failure this exists to remove."""
         try:
             condition = self._conditions.get(kind)
             name, tenant = declared_name(kind, self._conditions), str(tenant_id or "").strip()
@@ -407,6 +456,10 @@ class Alerts:
                 return False
             self._last = {k: at for k, at in self._last.items() if not self._due(k)}
             self._last[key] = self._now()
+            unknown = condition.unknown_reason(alert.detail) if condition is not None else ""
+            if unknown:
+                log.warning("event=ops_alert_reason_unknown kind=%s reason=%s — it has no remedy of its "
+                            "own in the table", name, unknown)
             if not self._sinks and self._delivery is None and self._operator is None:
                 log.warning("event=ops_alert_unheard kind=%s — no sink and no delivery is wired: this "
                             "line is all there is of it", name)

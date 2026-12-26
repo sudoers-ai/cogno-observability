@@ -45,6 +45,11 @@
     else, a telephone number and a code included, is one fixed word in the log, in the audit trail and in
     the notice, and so is a value that is neither text nor a number, whatever it raises when it is read.
     `verbatim_detail=True` keeps the caller's text, is dangerous, and is off.
+  - `Condition.by_reason` declares a remedy for each reason of a condition that has several causes. The
+    message, the page and the `ops_alert` line tell the ones of the reasons the evidence names
+    (`error=<reason>,<reason>`), each once, and `who_acts` when none of them has one. A reason with no
+    remedy, or none named, is a line to count: `ops_alert_reason_unknown`. The texts are the host's; a
+    condition without it reads as before.
   - An alert is about one company, or about the deployment under the id the host reserved for it: an empty
     id is refused. One about the deployment goes to the platform's operator only, unless
     `broadcast_deployment_alerts=True`. When nobody is named, a line says so. The conditions nobody declared
